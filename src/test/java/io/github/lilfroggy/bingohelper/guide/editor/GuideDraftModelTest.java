@@ -40,6 +40,7 @@ public final class GuideDraftModelTest {
         editorGroupsFollowPlaybackOrder();
         creatingFolderKeepsSelectedNeighboringStepsInPlaybackOrder();
         doTogetherKeepsEveryTreeRowInPlaybackOrder();
+        doTogetherSetInMiddleKeepsEveryStepRowVisibleAndInOrder();
         editorGroupsKeepStableMembershipAfterReloadAndDeletion();
         editorGroupsCollapseNestAndPersistHierarchy();
         legacyDoTogetherMetadataMigrates();
@@ -808,6 +809,33 @@ public final class GuideDraftModelTest {
         List<GuideProjectStore.Row> ungroupedRows = GuideProjectStore.rows(project);
         assert ungroupedRows.stream().map(GuideProjectStore.Row::id).toList().equals(expected) : ungroupedRows;
         assert ungroupedRows.stream().filter(row -> row.type().equals("step")).count() == 6;
+    }
+
+    private static void doTogetherSetInMiddleKeepsEveryStepRowVisibleAndInOrder() {
+        GuideDraft draft = togetherDraft(7);
+        JsonObject project = attachProject(draft);
+        draft.setDoTogether(List.of(2, 3, 4));
+        List<GuideProjectStore.Row> rows = GuideProjectStore.rows(project);
+        List<String> ids = rows.stream().map(GuideProjectStore.Row::id).toList();
+        List<String> expected = List.of("root", draft.stepId(0), draft.stepId(1), draft.stepId(2),
+            draft.stepId(3), draft.stepId(4), draft.stepId(5), draft.stepId(6));
+        assert ids.equals(expected) : ids;
+        assert rows.stream().filter(row -> row.type().equals("step")).count() == 7;
+        assert GuideProjectStore.isDueHere(project, draft.stepId(4));
+        assert !GuideProjectStore.isDueHere(project, draft.stepId(3));
+        assert !GuideProjectStore.isDueHere(project, draft.stepId(5));
+        assert GuideProjectStore.isDoTogetherMember(project, draft.stepId(2));
+        assert GuideProjectStore.isDoTogetherMember(project, draft.stepId(3));
+        assert GuideProjectStore.isDoTogetherMember(project, draft.stepId(4));
+        assert !GuideProjectStore.isDoTogetherMember(project, draft.stepId(1));
+        assert !GuideProjectStore.isDoTogetherMember(project, draft.stepId(5));
+
+        GuideProjectStore.clearDoTogetherContaining(project, draft, List.of(3));
+        List<String> clearedIds = GuideProjectStore.rows(project).stream()
+            .map(GuideProjectStore.Row::id).toList();
+        assert clearedIds.equals(expected) : clearedIds;
+        assert GuideProjectStore.rows(project).stream()
+            .filter(row -> row.type().equals("step")).count() == 7;
     }
 
     private static void editorGroupsKeepStableMembershipAfterReloadAndDeletion() throws Exception {

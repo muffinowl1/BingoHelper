@@ -973,7 +973,7 @@ public final class GuideEditorScreen extends WindowScreen {
             JsonObject group = element.getAsJsonObject();
             if (group.getAsJsonArray("stepIds").asList().stream()
                 .anyMatch(member -> member.getAsString().equals(stepId))) {
-                return group.get("groupId").getAsString();
+                return group.get("dueHereStepId").getAsString();
             }
         }
         return null;
