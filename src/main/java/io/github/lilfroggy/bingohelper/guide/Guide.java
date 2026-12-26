@@ -5,13 +5,19 @@ import io.github.lilfroggy.bingohelper.guide.deserializing.StepDeserializer;
 import io.github.lilfroggy.bingohelper.guide.step.Step;
 
 public class Guide {
-    private static final Step EXAMPLE_STEP = StepDeserializer.stepFromJson("{\"type\": \"message\",\"instruction\": \"&cRun &e/"+ GuideUpdater.UPDATE_COMMAND + " &cto import guide\",\"criteria\": \"kdasndlqwdn\"}");
-    private static final GuideData EXAMPLE_GUIDE = new GuideData("Example", 1, 0, new Step[] {EXAMPLE_STEP}, "");
+    private static final String EXAMPLE_STEP_JSON = "{\"type\":\"message\",\"instruction\":\"&cRun &e/" +
+        GuideUpdater.UPDATE_COMMAND + " &cto import guide\",\"criteria\":\"kdasndlqwdn\"}";
+    private static final String EXAMPLE_GUIDE_JSON = "{\"name\":\"Example\",\"version\":1,\"data\":{\"stepIndex\":0,\"steps\":[" +
+        EXAMPLE_STEP_JSON + "]}}";
+    private static final Step EXAMPLE_STEP = StepDeserializer.stepFromJson(EXAMPLE_STEP_JSON);
+    private static final GuideData EXAMPLE_GUIDE =
+        new GuideData("Example", 1, 0, new Step[] {EXAMPLE_STEP}, EXAMPLE_GUIDE_JSON);
 
     public static String name = EXAMPLE_GUIDE.name();
     public static int version = EXAMPLE_GUIDE.version();
     public static Step[] steps = EXAMPLE_GUIDE.steps();
     public static int stepIndex = EXAMPLE_GUIDE.stepIndex();
+    public static String raw = EXAMPLE_GUIDE.raw();
 
     public static void init() {
         Events.JOIN_HYPIXEL.register(GuideUpdater::onJoinHypixel);

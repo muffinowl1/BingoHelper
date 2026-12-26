@@ -6,6 +6,7 @@ import gg.essential.elementa.components.Window;
 import gg.essential.elementa.components.UIContainer;
 import gg.essential.elementa.components.UIText;
 import gg.essential.elementa.components.input.UITextInput;
+import gg.essential.elementa.components.input.UIMultilineTextInput;
 import gg.essential.elementa.constraints.PixelConstraint;
 import gg.essential.elementa.UIComponent;
 import java.awt.Color;
@@ -104,6 +105,22 @@ final class GuideEditorUi {
         input.setY(new PixelConstraint(Math.max(2, (height - 20) / 2)));
         input.setWidth(new PixelConstraint(Math.max(20, width - 12)));
         input.setHeight(new PixelConstraint(20));
+        background.addChild(input);
+        keyboardTargets.add(input);
+        input.onMouseClickConsumer(event -> focus(input));
+        return input;
+    }
+
+    UIMultilineTextInput multilineTextInput(UIComponent parent, int x, int y, int width, int height,
+                                            String placeholder, String value) {
+        UIBlock background = panel(parent, x, y, width, height, INPUT);
+        UIMultilineTextInput input = new UIMultilineTextInput(placeholder, true, TEXT, ACCENT, false, MUTED,
+            Color.WHITE, ACCENT);
+        input.setText(value);
+        input.setX(new PixelConstraint(6));
+        input.setY(new PixelConstraint(4));
+        input.setWidth(new PixelConstraint(Math.max(20, width - 12)));
+        input.setHeight(new PixelConstraint(Math.max(20, height - 8)));
         background.addChild(input);
         keyboardTargets.add(input);
         input.onMouseClickConsumer(event -> focus(input));

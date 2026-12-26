@@ -274,6 +274,25 @@ public final class GuideProjectStore {
         return false;
     }
 
+    public static int doTogetherStartIndex(JsonObject project, GuideDraft draft, int stepIndex) {
+        if (stepIndex < 0 || stepIndex >= draft.steps().size()) {
+            throw new IllegalArgumentException("Select a valid step to start from.");
+        }
+        if (project == null) return stepIndex;
+        String stepId = draft.stepId(stepIndex);
+        for (JsonElement element : doTogetherSets(project)) {
+            JsonArray members = element.getAsJsonObject().getAsJsonArray("stepIds");
+            if (!memberSet(members).contains(stepId)) continue;
+            int firstIndex = stepIndex;
+            for (JsonElement member : members) {
+                int index = draft.stepIds().indexOf(member.getAsString());
+                if (index >= 0) firstIndex = Math.min(firstIndex, index);
+            }
+            return firstIndex;
+        }
+        return stepIndex;
+    }
+
     public static JsonObject exportGuide(JsonObject project, GuideDraft draft) {
         JsonObject guide = draft.root().deepCopy();
         if (project == null) return guide;

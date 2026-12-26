@@ -9,10 +9,14 @@ import gg.essential.elementa.components.UIBlock;
 import gg.essential.elementa.components.UIContainer;
 import gg.essential.elementa.components.UIText;
 import gg.essential.elementa.components.input.UITextInput;
+import gg.essential.elementa.components.input.UIMultilineTextInput;
 import gg.essential.elementa.constraints.PixelConstraint;
 import gg.essential.universal.UKeyboard;
 import io.github.lilfroggy.bingohelper.Client;
+import io.github.lilfroggy.bingohelper.guide.Guide;
+import io.github.lilfroggy.bingohelper.guide.GuideData;
 import io.github.lilfroggy.bingohelper.guide.GuideImporter;
+import io.github.lilfroggy.bingohelper.guide.GuideParser;
 import io.github.lilfroggy.bingohelper.guide.GuideSaver;
 import io.github.lilfroggy.bingohelper.util.ClipboardUtils;
 import io.github.lilfroggy.bingohelper.util.FileLib;
@@ -53,7 +57,7 @@ public final class GuideEditorScreen extends WindowScreen {
     private UIContainer detailContent;
     private UITextInput searchInput;
     private UITextInput titleInput;
-    private UITextInput noteInput;
+    private UIMultilineTextInput noteInput;
     private UITextInput criteriaInput;
     private UITextInput navToInput;
     private UITextInput popupCountInput;
@@ -69,6 +73,7 @@ public final class GuideEditorScreen extends WindowScreen {
     private String placeIslandFilter = "";
     private List<Integer> visibleStepIndices = List.of();
     private String status = "";
+    private String startStatus = "";
     private String saveState = "Unsaved";
     private boolean errorStatus;
     private boolean editorInitialized;
@@ -77,6 +82,7 @@ public final class GuideEditorScreen extends WindowScreen {
     private String popupInputValue;
     private String popupCountValue;
     private UITextInput popupInput;
+    private String popupSavedNoteId;
     private String popupSelectedItemId = "";
     private int popupSelectedResultIndex;
     private List<ItemCatalogStore.Item> itemCatalog = List.of();
@@ -98,6 +104,7 @@ public final class GuideEditorScreen extends WindowScreen {
     private boolean treeDragActive;
     private boolean popupFolderMovesSelection;
     private final Map<String, UITextInput> themeInputs = new HashMap<>();
+    private final SavedNoteStore savedNoteStore = new SavedNoteStore();
     private final Map<String, String> themeInputValues = new HashMap<>();
     private String metadataEditStepId = "";
     private float preservedTreeScroll;
@@ -173,7 +180,8 @@ public final class GuideEditorScreen extends WindowScreen {
         ui.button(null, x, y + 114, menuWidth, 30, "Import guide from clipboard", this::importClipboard);
         ui.button(null, x, y + 152, menuWidth, 30, "Places",
             () -> Client.MINECRAFT.setScreenAndShow(new PlaceScreen(this, null)));
-        ui.button(null, x, y + 190, menuWidth, 30, "Close",
+        ui.button(null, x, y + 190, menuWidth, 30, "Restore previous guide", this::restorePreviousGuide);
+        ui.button(null, x, y + 228, menuWidth, 30, "Close",
             () -> Client.MINECRAFT.setScreenAndShow(null));
         statusLabel = ui.text(null, x, height - 34, menuWidth, status,
             errorStatus ? GuideEditorUi.DANGER : GuideEditorUi.GOOD);
@@ -543,13 +551,18 @@ public final class GuideEditorScreen extends WindowScreen {
             GuideEditorUi.MUTED);
         int startWidth = designPx(150);
         ui.button(detailContent, contentWidth - margin - startWidth, designPx(5),
-            startWidth, buttonHeight, "▶ Start from here", this::openPreview);
+            startWidth, buttonHeight, "▶ Start from here", this::startFromSelectedStep);
         int prerequisiteWidth = designPx(132);
         ui.button(detailContent, contentWidth - 2 * margin - startWidth - prerequisiteWidth,
             designPx(5), prerequisiteWidth, buttonHeight, prerequisitesButtonLabel(step),
             this::editPrerequisites);
 
-        int cursorY = designPx(48);
+        if (!startStatus.isBlank()) {
+            ui.text(detailContent, margin, designPx(40), fieldWidth,
+                shorten(startStatus, Math.max(12, fieldWidth / 6)),
+                startStatus.startsWith("Can't start:") ? GuideEditorUi.DANGER : GuideEditorUi.GOOD);
+        }
+        int cursorY = designPx(startStatus.isBlank() ? 48 : 68);
         ui.text(detailContent, margin, cursorY, fieldWidth, "TITLE", GuideEditorUi.MUTED);
         cursorY += designPx(20);
         if (metadata != null) {
@@ -575,13 +588,59 @@ public final class GuideEditorScreen extends WindowScreen {
         if (step.has("items")) {
             cursorY = buildItemsEditor(step, typeId, margin, cursorY, fieldWidth, buttonHeight);
         }
-        ui.text(detailContent, margin, cursorY, fieldWidth, "NOTE (OPTIONAL)", GuideEditorUi.MUTED);
-        cursorY += designPx(20);
-        if (metadata != null) {
-            noteInput = ui.textInput(detailContent, margin, cursorY, fieldWidth, inputHeight,
-                "Optional player-facing note", metadata.get("note").getAsString());
+
+        // After items editor, show warning for unrecognized enchant/reforge values
+        if (isEnchantOrReforgeType(typeId) && step.has("items") && step.get("items").isJsonObject()) {
+            JsonObject items = step.getAsJsonObject("items");
+            boolean hasUnrecognized = false;
+            for (Map.Entry<String, com.google.gson.JsonElement> entry : items.entrySet()) {
+                if (!entry.getValue().isJsonArray()) continue;
+                for (com.google.gson.JsonElement value : entry.getValue().getAsJsonArray()) {
+                    if (value.isJsonPrimitive() && !value.getAsString().isBlank()) {
+                        String val = value.getAsString();
+                        boolean recognized = typeId.equals("enchant")
+                            ? isValidEnchantText(val)
+                            : isValidReforgeName(val);
+                        if (!recognized) hasUnrecognized = true;
+                    }
+                }
+            }
+            if (hasUnrecognized) {
+                ui.text(detailContent, margin, cursorY, fieldWidth,
+                    "⚠ Some enchant/reforge values were not recognized and will be kept with a warning.",
+                    GuideEditorUi.WARNING);
+                cursorY += designPx(24);
+            }
         }
-        cursorY += inputHeight + gap;
+
+        if (isEnchantOrReforgeType(typeId) && step.has("items") && step.get("items").isJsonObject()
+            && !step.getAsJsonObject("items").isEmpty()) {
+            int setWidth = designPx(112);
+            ui.button(detailContent, margin, cursorY, setWidth, buttonHeight, "Save Set",
+                this::saveCurrentRequirementSet);
+            ui.button(detailContent, margin + setWidth + gap, cursorY, setWidth, buttonHeight,
+                "Apply Set", this::openSavedRequirementSets);
+            cursorY += buttonHeight + gap;
+        }
+
+        ui.text(detailContent, margin, cursorY, fieldWidth - designPx(78), "NOTE (OPTIONAL)",
+            GuideEditorUi.MUTED);
+        if (metadata != null) {
+            ui.button(detailContent, margin + fieldWidth - designPx(72), cursorY - designPx(5),
+                designPx(72), designPx(26), "Saved", this::openSavedNotes);
+            cursorY += designPx(22);
+            int noteHeight = designPx(84);
+            noteInput = ui.multilineTextInput(detailContent, margin, cursorY, fieldWidth, noteHeight,
+                "Optional player-facing note", metadata.get("note").getAsString());
+            cursorY += noteHeight + gap;
+            ui.button(detailContent, margin, cursorY, designPx(132), buttonHeight,
+                "Save this note", this::beginSaveCurrentNote);
+        } else {
+            cursorY += designPx(20);
+            ui.text(detailContent, margin, cursorY, fieldWidth, "Project metadata unavailable.",
+                GuideEditorUi.DANGER);
+        }
+        cursorY += buttonHeight + gap;
         ui.text(detailContent, margin, cursorY, fieldWidth, "WALK TO (OPTIONAL)", GuideEditorUi.MUTED);
         cursorY += designPx(20);
         int placeWidth = designPx(92);
@@ -604,8 +663,10 @@ public final class GuideEditorScreen extends WindowScreen {
             cursorY += designPx(28);
         }
         int editWidth = designPx(150);
-        ui.button(detailContent, margin, cursorY, editWidth, buttonHeight,
-            "More step fields", this::editSelected);
+        if (!isEnchantOrReforgeType(typeId)) {
+            ui.button(detailContent, margin, cursorY, editWidth, buttonHeight,
+                "More step fields", this::editSelected);
+        }
         ui.button(detailContent, margin + editWidth + gap, cursorY, editWidth, buttonHeight,
             "Waypoints", this::editWaypoints);
         detailContent.setHeight(new PixelConstraint(Math.max(cursorY + buttonHeight + gap, designPx(180))));
@@ -618,6 +679,9 @@ public final class GuideEditorScreen extends WindowScreen {
         cursorY += designPx(22);
         com.google.gson.JsonElement items = step.get("items");
         int rowHeight = designPx(42);
+        if (items.isJsonObject() && isEnchantOrReforgeType(typeId)) {
+            return renderEnchantOrReforgeTags(x, cursorY, fieldWidth, buttonHeight, step);
+        }
         if (items.isJsonObject() && isCountItemsType(typeId)) {
             JsonObject counts = items.getAsJsonObject();
             for (Map.Entry<String, com.google.gson.JsonElement> entry : counts.entrySet()) {
@@ -671,12 +735,136 @@ public final class GuideEditorScreen extends WindowScreen {
         return cursorY + buttonHeight + designPx(8);
     }
 
+    private int renderEnchantOrReforgeTags(int x, int cursorY, int fieldWidth, int buttonHeight,
+                                            JsonObject step) {
+        JsonObject items = step.getAsJsonObject("items");
+        int rowHeight = designPx(42);
+        int tagHeight = designPx(26);
+        for (Map.Entry<String, com.google.gson.JsonElement> entry : items.entrySet()) {
+            if (!entry.getValue().isJsonArray()) continue;
+            String itemId = entry.getKey();
+            JsonArray values = entry.getValue().getAsJsonArray();
+            ui.text(detailContent, x, cursorY, fieldWidth - designPx(70) - designPx(8),
+                itemDisplayName(itemId), GuideEditorUi.TEXT);
+            ui.button(detailContent, x + fieldWidth - designPx(70), cursorY, designPx(70),
+                buttonHeight, "Remove", () -> removeItem(itemId));
+            cursorY += rowHeight;
+            for (int i = 0; i < values.size(); i++) {
+                final String val = values.get(i).getAsString();
+                ui.text(detailContent, x + designPx(10), cursorY, fieldWidth - designPx(80), val,
+                    GuideEditorUi.TEXT);
+                ui.button(detailContent, x + fieldWidth - designPx(60), cursorY, designPx(50),
+                    buttonHeight, "−", () -> removeValue(itemId, val));
+                cursorY += tagHeight;
+            }
+        }
+        ui.button(detailContent, x, cursorY, designPx(112), buttonHeight, "+ Add item",
+            () -> openAddItemPopup(false));
+        return cursorY + buttonHeight + designPx(8);
+    }
+
+    private void removeValue(String itemId, String value) {
+        if (!hasSelection()) return;
+        JsonObject step = draft.step(selectedStep);
+        if (!step.has("items") || !step.get("items").isJsonObject()) return;
+        JsonArray values = step.getAsJsonObject("items").getAsJsonArray(itemId);
+        if (values == null) return;
+        draft.checkpoint();
+        for (int i = values.size() - 1; i >= 0; i--) {
+            if (values.get(i).isJsonPrimitive() && values.get(i).getAsString().equals(value)) {
+                values.remove(i);
+            }
+        }
+        if (values.isEmpty()) step.getAsJsonObject("items").remove(itemId);
+        autosaveDraft();
+        refreshTree();
+        refreshDetails();
+    }
+
+    private void saveCurrentRequirementSet() {
+        if (!hasSelection()) return;
+        JsonObject step = draft.step(selectedStep);
+        if (!step.has("items") || !step.get("items").isJsonObject()) return;
+        String typeId = step.get("type").getAsString();
+        JsonObject items = step.getAsJsonObject("items");
+        if (items.isEmpty()) {
+            setStatus("Add at least one item requirement before saving a set.", true);
+            return;
+        }
+        for (Map.Entry<String, com.google.gson.JsonElement> entry : items.entrySet()) {
+            if (!entry.getValue().isJsonArray() || entry.getValue().getAsJsonArray().isEmpty()) {
+                setStatus("Finish the requirement values for every item before saving the set.", true);
+                return;
+            }
+        }
+        Client.MINECRAFT.setScreenAndShow(new GuideNameScreen(this, name -> {
+            try {
+                String fileName = GuideRequirementSetStore.fileName(name);
+                Path path = GuideRequirementSetStore.DIRECTORY.resolve(fileName);
+                if (Files.exists(path)) {
+                    setStatus("A set with that name already exists.", true);
+                    return;
+                }
+                GuideRequirementSetStore.save(fileName,
+                    GuideRequirementSetStore.create(name.trim(), typeId, items));
+                setStatus("Reusable set saved.", false);
+            } catch (IOException | RuntimeException exception) {
+                setStatus(exception.getMessage() == null
+                    ? "Could not save the item set." : exception.getMessage(), true);
+            }
+        }, "Save Item Set"));
+    }
+
+    private void openSavedRequirementSets() {
+        if (!hasSelection()) return;
+        JsonObject step = draft.step(selectedStep);
+        String typeId = step.get("type").getAsString();
+        Client.MINECRAFT.setScreenAndShow(
+            new GuideRequirementSetScreen(this, typeId, this::applyRequirementSet));
+    }
+
+    private void applyRequirementSet(JsonObject setItems) {
+        if (!hasSelection()) return;
+        JsonObject step = draft.step(selectedStep);
+        if (!step.has("items") || !step.get("items").isJsonObject()) return;
+        JsonObject items = step.getAsJsonObject("items");
+        draft.checkpoint();
+        for (Map.Entry<String, com.google.gson.JsonElement> entry : setItems.entrySet()) {
+            items.remove(entry.getKey());
+            items.add(entry.getKey(), entry.getValue().deepCopy());
+        }
+        autosaveDraft();
+        refreshTree();
+        refreshDetails();
+        setStatus("Applied set; matching item IDs were replaced and other requirements were kept.", false);
+    }
+
     private static boolean isCountItemsType(String typeId) {
         return Set.of("buy", "has", "supercraft").contains(typeId);
     }
 
     private static boolean isStringItemListType(String typeId) {
         return Set.of("sell", "store", "retrieve").contains(typeId);
+    }
+
+    private static boolean isEnchantOrReforgeType(String typeId) {
+        return typeId.equals("enchant") || typeId.equals("reforge");
+    }
+
+    private boolean isValidEnchantText(String text) {
+        if (itemCatalog == null || itemCatalog.isEmpty()) return false;
+        for (ItemCatalogStore.Item item : itemCatalog) {
+            if (item.lore().contains(text)) return true;
+        }
+        return false;
+    }
+
+    private boolean isValidReforgeName(String text) {
+        if (itemCatalog == null || itemCatalog.isEmpty()) return false;
+        for (ItemCatalogStore.Item item : itemCatalog) {
+            if (item.lore().contains(text)) return true;
+        }
+        return false;
     }
 
     private String itemDisplayName(String itemId) {
@@ -743,12 +931,17 @@ public final class GuideEditorScreen extends WindowScreen {
         com.google.gson.JsonElement items = step.get("items");
         try {
             draft.checkpoint();
-            if (items.isJsonObject()) {
+            if (items.isJsonObject() && isCountItemsType(step.get("type").getAsString())) {
                 int count = Integer.parseInt(popupCountInput == null ? "1" : popupCountInput.getText().trim());
-                if (!isCountItemsType(step.get("type").getAsString()) || count < 1) {
+                if (count < 1) {
                     throw new IllegalArgumentException("Enter a positive count for this item.");
                 }
                 items.getAsJsonObject().addProperty(itemId, count);
+            } else if (items.isJsonObject() && isEnchantOrReforgeType(step.get("type").getAsString())) {
+                if (items.getAsJsonObject().has(itemId)) {
+                    throw new IllegalArgumentException("That item is already in this step.");
+                }
+                items.getAsJsonObject().add(itemId, new JsonArray());
             } else if (items.isJsonArray() && isStringItemListType(step.get("type").getAsString())) {
                 for (com.google.gson.JsonElement element : items.getAsJsonArray()) {
                     if (element.getAsString().equals(itemId)) {
@@ -1118,7 +1311,8 @@ public final class GuideEditorScreen extends WindowScreen {
     private void buildPopup() {
         int popupWidth = Math.min(360, width - 28);
         boolean addItemPopup = popupMode.equals("add-count-item") || popupMode.equals("add-list-item");
-        int popupHeight = Math.min(addItemPopup ? 500 : popupMode.equals("guide-menu") ? 440 : 390,
+        int popupHeight = Math.min(addItemPopup || popupMode.equals("saved-notes") ? 500 :
+            popupMode.equals("guide-menu") ? 470 : 390,
             height - (addItemPopup ? 60 : 100));
         int x = (width - popupWidth) / 2;
         int y = (height - popupHeight) / 2;
@@ -1134,6 +1328,9 @@ public final class GuideEditorScreen extends WindowScreen {
                 popupMode.equals("add-count-item") || popupMode.equals("add-list-item") ? "ADD ITEM" :
                 popupMode.equals("step-context") ? "STEP ACTIONS" :
                 popupMode.equals("places") ? "PLACES" : popupMode.contains("library") ? "LIBRARY" :
+                    popupMode.equals("saved-notes") ? "SAVED NOTES" :
+                    popupMode.equals("save-saved-note") ? "SAVE NOTE" :
+                    popupMode.equals("rename-saved-note") ? "RENAME NOTE" :
                     popupMode.equals("quick-actions") ? "QUICK ACTIONS" : popupMode.equals("guide-menu")
                         ? "GUIDE MENU" : popupMode.equals("new-bingo") ? "NEW BINGO" : "SEARCH";
         ui.text(card, 14, 12, popupWidth - 56, title, GuideEditorUi.TEXT);
@@ -1184,7 +1381,21 @@ public final class GuideEditorScreen extends WindowScreen {
                 () -> showPopup("step-theme"));
             ui.button(card, 14, 354, popupWidth - 28, 28, "Quick actions",
                 () -> showPopup("quick-actions"));
-            ui.button(card, 14, 388, popupWidth - 28, 28, "Library folders", () -> showPopup("library"));
+            if (GuideSaver.hasPreviousGuide()) {
+                ui.button(card, 14, 388, popupWidth - 28, 28, "Restore previous guide", this::restorePreviousGuide);
+            }
+            ui.button(card, 14, 422, popupWidth - 28, 28, "Library folders", () -> showPopup("library"));
+        } else if (popupMode.equals("saved-notes")) {
+            popupInput = ui.textInput(card, 14, 48, popupWidth - 28, 32, "Search saved notes",
+                popupInputValue == null ? "" : popupInputValue);
+            buildSavedNotesPopup(card, popupWidth, popupHeight);
+        } else if (popupMode.equals("save-saved-note") || popupMode.equals("rename-saved-note")) {
+            popupInput = ui.textInput(card, 14, 56, popupWidth - 28, 32, "Short note name",
+                popupInputValue == null ? "" : popupInputValue);
+            ui.button(card, 14, 102, popupWidth - 28, 30,
+                popupMode.equals("save-saved-note") ? "Save note" : "Rename note",
+                popupMode.equals("save-saved-note") ? this::saveCurrentNoteToStore : this::renameSavedNote);
+            if (!popupError.isBlank()) ui.text(card, 14, 142, popupWidth - 28, popupError, GuideEditorUi.DANGER);
         } else if (popupMode.equals("new-folder") || popupMode.equals("folder-rename")) {
             String existing = popupMode.equals("folder-rename") ? folderName(popupFolderId) : "";
             popupInput = ui.textInput(card, 14, 56, popupWidth - 28, 32,
@@ -1341,6 +1552,137 @@ public final class GuideEditorScreen extends WindowScreen {
         int current = placeIslandFilter.isBlank() ? -1 : islands.indexOf(placeIslandFilter);
         placeIslandFilter = current + 1 >= islands.size() ? "" : islands.get(current + 1);
         showPopup("places");
+    }
+
+    private void buildSavedNotesPopup(UIBlock card, int popupWidth, int popupHeight) {
+        final List<SavedNoteStore.SavedNote> notes;
+        try {
+            notes = savedNoteStore.list();
+        } catch (IOException | RuntimeException exception) {
+            ui.text(card, 14, 92, popupWidth - 28,
+                "Could not load saved notes: " + exception.getMessage(), GuideEditorUi.DANGER);
+            return;
+        }
+        String query = popupInputValue == null ? "" : popupInputValue.trim().toLowerCase(java.util.Locale.ROOT);
+        List<SavedNoteStore.SavedNote> matches = notes.stream()
+            .filter(note -> query.isEmpty() ||
+                (note.name() + "\n" + note.text()).toLowerCase(java.util.Locale.ROOT).contains(query))
+            .toList();
+        if (!popupError.isBlank()) {
+            ui.text(card, 14, 82, popupWidth - 28, popupError, GuideEditorUi.DANGER);
+        }
+        int listY = popupError.isBlank() ? 88 : 108;
+        if (matches.isEmpty()) {
+            ui.text(card, 14, listY, popupWidth - 28,
+                notes.isEmpty() ? "No saved notes yet. Use Save this note to add one."
+                    : "No matching saved notes.", GuideEditorUi.MUTED);
+            return;
+        }
+        int listHeight = Math.max(50, popupHeight - listY - 12);
+        ScrollComponent scroll = ui.scroll(card, 10, listY, popupWidth - 20, listHeight);
+        UIContainer content = new UIContainer();
+        content.setX(new PixelConstraint(0));
+        content.setY(new PixelConstraint(0));
+        content.setWidth(new PixelConstraint(popupWidth - 34));
+        int rowHeight = 42;
+        content.setHeight(new PixelConstraint(matches.size() * rowHeight));
+        scroll.addChild(content);
+        int rowWidth = popupWidth - 46;
+        int deleteWidth = 54;
+        int renameWidth = 64;
+        int gap = 4;
+        int chooseWidth = Math.max(60, rowWidth - deleteWidth - renameWidth - 2 * gap);
+        for (int i = 0; i < matches.size(); i++) {
+            SavedNoteStore.SavedNote note = matches.get(i);
+            String firstLine = note.text().lines().findFirst().orElse("");
+            String label = firstLine.isBlank() ? note.name() : note.name() + " · " + firstLine;
+            int rowY = i * rowHeight;
+            ui.button(content, 2, rowY, chooseWidth, 36,
+                shorten(label, Math.max(12, chooseWidth / 6)), () -> insertSavedNote(note));
+            int renameX = 2 + chooseWidth + gap;
+            ui.button(content, renameX, rowY, renameWidth, 36, "Rename",
+                () -> beginRenameSavedNote(note));
+            ui.button(content, renameX + renameWidth + gap, rowY, deleteWidth, 36, "Delete",
+                () -> deleteSavedNote(note));
+        }
+    }
+
+    private void openSavedNotes() {
+        popupInputValue = "";
+        showPopup("saved-notes");
+        if (popupInput != null) ui.focusComponent(popupInput);
+    }
+
+    private void beginSaveCurrentNote() {
+        if (noteInput == null || noteInput.getText().isBlank()) {
+            setStatus("Enter note text before saving it.", true);
+            return;
+        }
+        popupSavedNoteId = null;
+        popupInputValue = "";
+        showPopup("save-saved-note");
+        if (popupInput != null) ui.focusComponent(popupInput);
+    }
+
+    private void saveCurrentNoteToStore() {
+        try {
+            if (noteInput == null) throw new IllegalStateException("Select a step with a Note field first.");
+            savedNoteStore.save(popupInput == null ? "" : popupInput.getText(), noteInput.getText());
+            popupSavedNoteId = null;
+            popupInputValue = "";
+            setStatus("Saved note added.", false);
+            showPopup("saved-notes");
+            if (popupInput != null) ui.focusComponent(popupInput);
+        } catch (IOException | IllegalArgumentException | IllegalStateException exception) {
+            popupError = exception.getMessage() == null ? "Could not save this note." : exception.getMessage();
+            showPopup("save-saved-note");
+        }
+    }
+
+    private void beginRenameSavedNote(SavedNoteStore.SavedNote note) {
+        popupSavedNoteId = note.id();
+        popupInputValue = note.name();
+        showPopup("rename-saved-note");
+        if (popupInput != null) ui.focusComponent(popupInput);
+    }
+
+    private void renameSavedNote() {
+        try {
+            if (popupSavedNoteId == null) throw new IllegalStateException("Select a saved note to rename.");
+            savedNoteStore.rename(popupSavedNoteId, popupInput == null ? "" : popupInput.getText());
+            popupSavedNoteId = null;
+            popupError = "";
+            setStatus("Saved note renamed.", false);
+            showPopup("saved-notes");
+            if (popupInput != null) ui.focusComponent(popupInput);
+        } catch (IOException | IllegalArgumentException | IllegalStateException exception) {
+            popupError = exception.getMessage() == null ? "Could not rename this note." : exception.getMessage();
+            showPopup("rename-saved-note");
+        }
+    }
+
+    private void deleteSavedNote(SavedNoteStore.SavedNote note) {
+        try {
+            savedNoteStore.delete(note.id());
+            popupError = "";
+            setStatus("Saved note deleted; steps using its text were not changed.", false);
+            showPopup("saved-notes");
+            if (popupInput != null) ui.focusComponent(popupInput);
+        } catch (IOException | RuntimeException exception) {
+            popupError = exception.getMessage() == null ? "Could not delete this note." : exception.getMessage();
+            showPopup("saved-notes");
+        }
+    }
+
+    private void insertSavedNote(SavedNoteStore.SavedNote note) {
+        if (noteInput == null || !hasSelection()) {
+            setStatus("Select a step before inserting a saved note.", true);
+            return;
+        }
+        noteInput.setText(note.text());
+        persistMetadataInput();
+        setStatus("Inserted saved note: " + note.name(), false);
+        showPopup("");
     }
 
     private void buildStepThemePopup(UIBlock card, int popupWidth) {
@@ -1865,7 +2207,9 @@ public final class GuideEditorScreen extends WindowScreen {
         themeInputs.clear();
         if (editorInitialized) {
             buildUi();
-            if (popupMode.equals("group-name") && popupInput != null) ui.focusComponent(popupInput);
+            if ((popupMode.equals("group-name") || popupMode.equals("saved-notes") ||
+                popupMode.equals("save-saved-note") || popupMode.equals("rename-saved-note")) &&
+                popupInput != null) ui.focusComponent(popupInput);
         }
     }
 
@@ -2622,10 +2966,100 @@ public final class GuideEditorScreen extends WindowScreen {
             setStatus("Cannot apply: " + humanize(errors.get(0)), true);
             return;
         }
-        Client.MINECRAFT.setScreenAndShow(new GuideConfirmScreen(this, () -> {
-            GuideImporter.importGuide(guide);
-            Client.MINECRAFT.setScreenAndShow(null);
+        confirmActiveGuideReplacement(guide, 0,
+            "APPLY THIS GUIDE?",
+            "This replaces the active guide and resets its progress and navigation.",
+            "Your previous guide and step can be restored from Menu.",
+            "Apply and replace active guide");
+    }
+
+    private void startFromSelectedStep() {
+        if (!hasSelection()) {
+            showStartFailure("Select a step first.");
+            return;
+        }
+        if (project == null && !projectError.isBlank()) {
+            showStartFailure("Editor project metadata could not be loaded: " + projectError);
+            return;
+        }
+        try {
+            GuideStartPlan plan = GuideStartPlan.create(project, draft, selectedStep);
+            if (!plan.canStart()) {
+                showStartFailure(plan.errors().get(0));
+                return;
+            }
+            List<String> errors = GuideValidationScreen.blockingErrors(this, draft, plan.guideJson());
+            if (!errors.isEmpty()) {
+                showStartFailure(errors.get(0));
+                return;
+            }
+            startStatus = "";
+            int startIndex = plan.startIndex();
+            confirmActiveGuideReplacement(plan.guideJson(), startIndex,
+                "START GUIDE FROM HERE?",
+                "This replaces the active guide and starts at step " + (startIndex + 1) + ".",
+                "Your previous guide and step can be restored from Menu.",
+                "Start guide here");
+        } catch (RuntimeException exception) {
+            showStartFailure(exception.getMessage() == null ? "The guide could not be prepared." :
+                exception.getMessage());
+        }
+    }
+
+    private void confirmActiveGuideReplacement(String guide, int startIndex, String title,
+                                               String warning, String detail, String confirmLabel) {
+        Client.MINECRAFT.setScreenAndShow(new GuideConfirmScreen(this, title, warning, detail, confirmLabel, () -> {
+            try {
+                GuideSaver.savePreviousGuide(Guide.raw, Guide.index());
+                if (!GuideImporter.importGuideAtStep(guide, startIndex)) {
+                    setStatus("The guide could not be loaded after validation.", true);
+                    Client.MINECRAFT.setScreenAndShow(this);
+                    return;
+                }
+                Client.MINECRAFT.setScreenAndShow(null);
+            } catch (IOException | RuntimeException exception) {
+                setStatus("Could not save the previous guide or start this guide: " +
+                    (exception.getMessage() == null ? "unknown error" : exception.getMessage()), true);
+                Client.MINECRAFT.setScreenAndShow(this);
+            }
         }));
+    }
+
+    private void showStartFailure(String reason) {
+        startStatus = "Can't start: " + humanize(reason);
+        setStatus(startStatus, true);
+        rebuild();
+    }
+
+    private void restorePreviousGuide() {
+        final String previousGuide;
+        final GuideData previousData;
+        try {
+            previousGuide = GuideSaver.loadPreviousGuide();
+            if (previousGuide == null) {
+                setStatus("There is no previous guide to restore yet.", true);
+                return;
+            }
+            List<String> errors = GuideDraftStore.validationErrors(previousGuide);
+            if (!errors.isEmpty()) {
+                setStatus("Cannot restore previous guide: " + humanize(errors.get(0)), true);
+                return;
+            }
+            previousData = GuideParser.toGuideData(previousGuide);
+            if (previousData == null) {
+                setStatus("Cannot restore previous guide: it could not be parsed.", true);
+                return;
+            }
+        } catch (IOException | RuntimeException exception) {
+            setStatus("Could not read the previous guide: " +
+                (exception.getMessage() == null ? "unknown error" : exception.getMessage()), true);
+            return;
+        }
+        confirmActiveGuideReplacement(previousGuide, previousData.stepIndex(),
+            "RESTORE PREVIOUS GUIDE?",
+            "This replaces the active guide and restores its saved step.",
+            "The current guide and step will become the previous guide.",
+            "Restore previous guide");
     }
 
     private static String safeBaseName(String name) {
@@ -2744,6 +3178,16 @@ public final class GuideEditorScreen extends WindowScreen {
             saveStepTheme();
             return;
         }
+        if ((typedChar == '\n' || typedChar == '\r') && getWindow().getFocusedComponent() == popupInput) {
+            if (popupMode.equals("save-saved-note")) {
+                saveCurrentNoteToStore();
+                return;
+            }
+            if (popupMode.equals("rename-saved-note")) {
+                renameSavedNote();
+                return;
+            }
+        }
         boolean addItemPopup = popupMode.equals("add-count-item") || popupMode.equals("add-list-item");
         if (addItemPopup && getWindow().getFocusedComponent() == popupInput) {
             if (keyCode == InputConstants.KEY_UP || keyCode == InputConstants.KEY_DOWN) {
@@ -2763,6 +3207,15 @@ public final class GuideEditorScreen extends WindowScreen {
         }
         if (keyCode == InputConstants.KEY_TAB) {
             ui.focusNext(Client.MINECRAFT.hasShiftDown());
+            return;
+        }
+        if (popupMode.equals("saved-notes") && getWindow().getFocusedComponent() == popupInput) {
+            String oldQuery = popupInput == null ? null : popupInput.getText();
+            super.onKeyPressed(keyCode, typedChar, modifiers);
+            if (popupInput != null && !java.util.Objects.equals(oldQuery, popupInput.getText())) {
+                popupInputValue = popupInput.getText();
+                showPopup("saved-notes");
+            }
             return;
         }
         if (addItemPopup && (getWindow().getFocusedComponent() == popupInput ||

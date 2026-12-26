@@ -42,13 +42,20 @@ public final class GuideDraftModelTest {
         creatingFolderKeepsSelectedNeighboringStepsInPlaybackOrder();
         doTogetherKeepsEveryTreeRowInPlaybackOrder();
         doTogetherSetInMiddleKeepsEveryStepRowVisibleAndInOrder();
+        startPlanKeepsNormalSelectedStep();
+        startPlanRewindsToFirstDoTogetherStep();
+        startPlanRejectsInvalidGuide();
         editorGroupsKeepStableMembershipAfterReloadAndDeletion();
         editorGroupsCollapseNestAndPersistHierarchy();
         legacyDoTogetherMetadataMigrates();
         stepTitlesAndNotesGenerateOnlyEditorManagedInstructions();
+        savedNotesCanBeSavedInsertedRenamedDeletedAndExported();
         generatedItemLinesKeepOrderAndRespectStepColors();
         globalThemeColorsApplyToGeneratedInstructions();
         externalPlaceFormatsMergeWithoutOverwritingManualEntries();
+        enchantStepItemsKeepDirectValuesAndValidate();
+        unrecognizedEnchantReforgeValuesStillValidate();
+        requirementSetsSupportEnchantAndReforgeItems();
     }
 
     private static JsonObject messageStep() {
@@ -860,6 +867,45 @@ public final class GuideDraftModelTest {
             .filter(row -> row.type().equals("step")).count() == 7;
     }
 
+    private static void startPlanKeepsNormalSelectedStep() {
+        GuideDraft draft = togetherDraft(3);
+        JsonObject project = attachProject(draft);
+
+        GuideStartPlan plan = GuideStartPlan.create(project, draft, 1);
+
+        assert plan.canStart() : plan.errors();
+        assert plan.startIndex() == 1;
+        assert GuideDraftStore.validationErrors(plan.guideJson()).isEmpty();
+    }
+
+    private static void startPlanRewindsToFirstDoTogetherStep() {
+        GuideDraft draft = togetherDraft(5);
+        JsonObject project = attachProject(draft);
+        draft.setDoTogether(List.of(1, 2, 3));
+
+        GuideStartPlan plan = GuideStartPlan.create(project, draft, 2);
+
+        assert plan.canStart() : plan.errors();
+        assert plan.startIndex() == 1;
+        JsonArray exportedSteps = com.google.gson.JsonParser.parseString(plan.guideJson())
+            .getAsJsonObject().getAsJsonObject("data").getAsJsonArray("steps");
+        for (int i = 1; i <= 3; i++) {
+            assert exportedSteps.get(i).getAsJsonObject().getAsJsonObject("async")
+                .get("effectiveAt").getAsInt() == 3;
+        }
+    }
+
+    private static void startPlanRejectsInvalidGuide() {
+        GuideDraft draft = togetherDraft(1);
+        draft.step(0).addProperty("criteria", " ");
+
+        GuideStartPlan plan = GuideStartPlan.create(attachProject(draft), draft, 0);
+
+        assert !plan.canStart();
+        assert !plan.errors().isEmpty();
+        assert plan.startIndex() == 0;
+    }
+
     private static void editorGroupsKeepStableMembershipAfterReloadAndDeletion() throws Exception {
         GuideDraft draft = togetherDraft(5);
         JsonObject project = attachProject(draft);
@@ -1039,6 +1085,45 @@ public final class GuideDraftModelTest {
         assert GuideProjectStore.globalTheme(reloaded).equals(theme);
     }
 
+    private static void savedNotesCanBeSavedInsertedRenamedDeletedAndExported() throws Exception {
+        Path temporaryDirectory = Files.createTempDirectory("bingohelper-saved-notes-test");
+        Path notesFile = temporaryDirectory.resolve("editor").resolve("saved-notes.json");
+        String noteText = "&bFriend splash instructions\n&7Use the splash at the start.\n&aThanks!";
+        try {
+            SavedNoteStore store = new SavedNoteStore(notesFile);
+            SavedNoteStore.SavedNote saved = store.save("Friend splash", noteText);
+            SavedNoteStore.SavedNote reloaded = new SavedNoteStore(notesFile).list().get(0);
+            assert reloaded.equals(saved);
+            assert reloaded.text().equals(noteText);
+
+            GuideDraft draft = GuideDraft.create("Saved note insertion");
+            draft.addStep(messageStep(), 0);
+            JsonObject project = attachProject(draft);
+            GuideProjectStore.updateStepMetadata(project, draft.stepId(0), "Friend splash", reloaded.text());
+            JsonObject exported = GuideProjectStore.exportGuide(project, draft)
+                .getAsJsonObject("data").getAsJsonArray("steps").get(0).getAsJsonObject();
+            String expectedInstruction = "&5Friend splash\n" + noteText;
+            assert exported.get("instruction").getAsString().equals(expectedInstruction);
+            assert !exported.has("note") && !exported.has("title");
+
+            SavedNoteStore.SavedNote renamed = store.rename(saved.id(), "Splash reminder");
+            assert renamed.text().equals(noteText);
+            assert GuideProjectStore.exportGuide(project, draft).getAsJsonObject("data")
+                .getAsJsonArray("steps").get(0).getAsJsonObject().get("instruction").getAsString()
+                .equals(expectedInstruction);
+
+            store.delete(saved.id());
+            assert store.list().isEmpty();
+            assert GuideProjectStore.exportGuide(project, draft).getAsJsonObject("data")
+                .getAsJsonArray("steps").get(0).getAsJsonObject().get("instruction").getAsString()
+                .equals(expectedInstruction);
+        } finally {
+            Files.deleteIfExists(notesFile);
+            Files.deleteIfExists(notesFile.getParent());
+            Files.deleteIfExists(temporaryDirectory);
+        }
+    }
+
     private static void generatedItemLinesKeepOrderAndRespectStepColors() {
         GuideDraft draft = GuideDraft.create("Generated item lines");
         JsonObject step = GuideStepType.BUY.createStep();
@@ -1144,5 +1229,87 @@ public final class GuideDraftModelTest {
         catalog.add(manual);
         assert PlaceCatalogStore.mergeImported(catalog, neuPlaces) == 1;
         assert catalog.get(0).getAsJsonObject().get("name").getAsString().equals("My Contact");
+    }
+
+    private static void enchantStepItemsKeepDirectValuesAndValidate() {
+        GuideDraft draft = GuideDraft.create("Enchant items");
+        JsonObject step = GuideStepType.ENCHANT.createStep();
+        step.addProperty("instruction", "Enchant a sword");
+        JsonObject items = new JsonObject();
+        JsonArray sharpness = new JsonArray();
+        sharpness.add("Sharpness V");
+        items.add("ASPECT_OF_THE_END", sharpness);
+        step.add("items", items);
+        draft.addStep(step, 0);
+
+        GuideDraft reopened = GuideDraft.parse(draft.toJson());
+        JsonObject restored = reopened.step(0);
+        assert restored.getAsJsonObject("items").getAsJsonArray("ASPECT_OF_THE_END")
+            .get(0).getAsString().equals("Sharpness V");
+        assert GuideDraftStore.validationErrors(draft.toJson()).isEmpty();
+        assert GuideDraftStore.validationErrors(reopened.toJson()).isEmpty();
+    }
+
+    private static void unrecognizedEnchantReforgeValuesStillValidate() {
+        GuideDraft draft = GuideDraft.create("Unrecognized values");
+
+        JsonObject enchant = GuideStepType.ENCHANT.createStep();
+        enchant.addProperty("instruction", "Custom enchant");
+        JsonObject enchantItems = new JsonObject();
+        JsonArray custom = new JsonArray();
+        custom.add("NotARealEnchantment");
+        enchantItems.add("STICK", custom);
+        enchant.add("items", enchantItems);
+        draft.addStep(enchant, 0);
+
+        JsonObject reforge = GuideStepType.REFORGE.createStep();
+        reforge.addProperty("instruction", "Custom reforge");
+        JsonObject reforgeItems = new JsonObject();
+        JsonArray customReforge = new JsonArray();
+        customReforge.add("Not A Real Reforge Name");
+        reforgeItems.add("STICK", customReforge);
+        reforge.add("items", reforgeItems);
+        draft.addStep(reforge, 1);
+
+        assert draft.steps().size() == 2;
+        assert draft.step(0).getAsJsonObject("items").getAsJsonArray("STICK").get(0)
+            .getAsString().equals("NotARealEnchantment");
+        assert draft.step(1).getAsJsonObject("items").getAsJsonArray("STICK").get(0)
+            .getAsString().equals("Not A Real Reforge Name");
+        assert GuideDraftStore.validationErrors(draft.toJson()).isEmpty();
+
+        GuideDraft reopened = GuideDraft.parse(draft.toJson());
+        assert reopened.step(0).getAsJsonObject("items").getAsJsonArray("STICK")
+            .get(0).getAsString().equals("NotARealEnchantment");
+        assert reopened.step(1).getAsJsonObject("items").getAsJsonArray("STICK")
+            .get(0).getAsString().equals("Not A Real Reforge Name");
+        assert GuideDraftStore.validationErrors(reopened.toJson()).isEmpty();
+    }
+
+    private static void requirementSetsSupportEnchantAndReforgeItems() {
+        JsonObject items = new JsonObject();
+        JsonArray sharpness = new JsonArray();
+        sharpness.add("Sharpness V");
+        sharpness.add("Unbreaking III");
+        items.add("ASPECT_OF_THE_END", sharpness);
+
+        JsonObject enchantSet = GuideRequirementSetStore.create("Sword Enchants", "enchant", items);
+        assert enchantSet.get("type").getAsString().equals("enchant");
+        assert enchantSet.getAsJsonObject("items").getAsJsonArray("ASPECT_OF_THE_END").size() == 2;
+
+        JsonObject reforgeItems = new JsonObject();
+        JsonArray reforge = new JsonArray();
+        reforge.add("Sharp");
+        reforgeItems.add("STICK", reforge);
+        JsonObject reforgeSet = GuideRequirementSetStore.create("Stick Reforge", "reforge", reforgeItems);
+        assert reforgeSet.get("type").getAsString().equals("reforge");
+        assert reforgeSet.getAsJsonObject("items").getAsJsonArray("STICK").get(0)
+            .getAsString().equals("Sharp");
+
+        JsonObject reopened = GuideRequirementSetStore.parse(enchantSet.toString());
+        assert reopened.getAsJsonObject("items").getAsJsonArray("ASPECT_OF_THE_END")
+            .get(1).getAsString().equals("Unbreaking III");
+
+        assert GuideRequirementSetStore.fileName("Sword Enchants").equals("sword-enchants.json");
     }
 }

@@ -11,12 +11,27 @@ final class GuideConfirmScreen extends WindowScreen {
     private final Screen parent;
     private final Runnable onConfirm;
     private final GuideEditorUi ui;
+    private final String title;
+    private final String warning;
+    private final String detail;
+    private final String confirmLabel;
 
     GuideConfirmScreen(Screen parent, Runnable onConfirm) {
+        this(parent, "APPLY THIS GUIDE?",
+            "This replaces the active guide and resets its progress and navigation.",
+            "Saving a draft does not affect the active guide.", "Apply and replace active guide", onConfirm);
+    }
+
+    GuideConfirmScreen(Screen parent, String title, String warning, String detail,
+                       String confirmLabel, Runnable onConfirm) {
         super(ElementaVersion.V10, true, false);
         this.parent = parent;
         this.onConfirm = onConfirm;
         this.ui = new GuideEditorUi(getWindow());
+        this.title = title;
+        this.warning = warning;
+        this.detail = detail;
+        this.confirmLabel = confirmLabel;
     }
 
     @Override
@@ -28,14 +43,12 @@ final class GuideConfirmScreen extends WindowScreen {
         int x = (width - cardWidth) / 2;
         int y = Math.max(50, height / 2 - 100);
         ui.panel(null, x, y, cardWidth, 190, GuideEditorUi.SURFACE);
-        ui.text(null, x + 20, y + 20, cardWidth - 40, "APPLY THIS GUIDE?", GuideEditorUi.TEXT);
-        ui.text(null, x + 20, y + 58, cardWidth - 40,
-            "This replaces the active guide and resets its progress and navigation.", GuideEditorUi.WARNING);
-        ui.text(null, x + 20, y + 90, cardWidth - 40,
-            "Saving a draft does not affect the active guide.", GuideEditorUi.MUTED);
+        ui.text(null, x + 20, y + 20, cardWidth - 40, title, GuideEditorUi.TEXT);
+        ui.text(null, x + 20, y + 58, cardWidth - 40, warning, GuideEditorUi.WARNING);
+        ui.text(null, x + 20, y + 90, cardWidth - 40, detail, GuideEditorUi.MUTED);
         int buttonWidth = Math.min(250, cardWidth - 32);
         ui.button(null, x + (cardWidth - buttonWidth) / 2, y + 126, buttonWidth, 28,
-            "Apply and replace active guide", onConfirm);
+            confirmLabel, onConfirm);
         ui.button(null, x + (cardWidth - Math.min(110, cardWidth - 32)) / 2, y + 160,
             Math.min(110, cardWidth - 32), 26, "Cancel", this::cancel);
     }

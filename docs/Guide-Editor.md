@@ -31,6 +31,15 @@ from the first line of the imported instruction; list titles omit color codes an
 Generated instructions use the global title/item/count/skill colors (`&5`, `&9`, `&b`, and `&6&l`)
 and preserve the order of item requirements. Change the global palette from **Menu → Global theme
 colors**. Draft autosave does not apply the guide; use **Apply to active guide** separately.
+The Note field accepts multiple lines; use **Shift+Enter** to add a line. **Saved** opens the
+searchable shared note list, and **Save this note** stores the current text under a short name in
+`config/bingohelper/guides/editor/saved-notes.json`. Inserting a note copies its text into the step;
+renaming or deleting the saved entry does not change steps that already contain a copy. Notes and
+Minecraft color codes are exported once as part of the instruction, not as extra guide fields.
+To replace the active guide and begin at the selected step, use **Start from here** and confirm.
+Starting inside a Do Together set begins at its first step. The current guide and step are saved;
+use **Restore previous guide** from Menu to return to them. **Preview from selected step** remains
+a separate, non-starting preview.
 Open **Folders** from Quick Actions or press `Ctrl+Shift+F` to build
 unlimited nested, collapsible folders. Create, rename, remove, duplicate, and reorder folders; move
 selected steps into a destination folder. Removing a folder keeps its contents by moving them to its
