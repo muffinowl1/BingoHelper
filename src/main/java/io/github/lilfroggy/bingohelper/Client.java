@@ -8,6 +8,7 @@ import io.github.lilfroggy.bingohelper.data.Skills;
 import io.github.lilfroggy.bingohelper.events.Events;
 import io.github.lilfroggy.bingohelper.features.PuzzlerSolver;
 import io.github.lilfroggy.bingohelper.guide.Guide;
+import io.github.lilfroggy.bingohelper.guide.editor.GuideEditorScreen;
 import io.github.lilfroggy.bingohelper.update.UpdateManager;
 import io.github.lilfroggy.bingohelper.util.Bingo;
 import io.github.lilfroggy.bingohelper.util.KeyBindings;
@@ -25,6 +26,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLevelEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 
@@ -66,6 +68,10 @@ public class Client implements ClientModInitializer {
             ScreenEvents.remove(screen).register((removedScreen) -> {
                 Events.CLOSE_SCREEN.invoke(listener -> listener.onScreenClose(removedScreen));
             });
+            if (screen instanceof GuideEditorScreen editor) {
+                ScreenKeyboardEvents.allowKeyPress(screen).register((currentScreen, event) ->
+                    !editor.handleKeybinding(event.input(), event.modifiers()));
+            }
         });
 
         DwarvenEvents.update();

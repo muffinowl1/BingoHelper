@@ -72,8 +72,12 @@ final class QuickActionEditorScreen extends WindowScreen {
             JsonObject step = action.getAsJsonArray("steps").get(i).getAsJsonObject();
             String type = step.has("type") ? step.get("type").getAsString() : "unknown";
             String instruction = step.has("instruction") ? step.get("instruction").getAsString() : "";
+            boolean isSelected = i == selected;
             ui.option(content, 2, i * 48, width - 50, 42,
-                (i + 1) + ". " + type, shorten(instruction, Math.max(20, width / 10)), () -> {
+                (isSelected ? "[SELECTED] " : "") + (i + 1) + ". " + type,
+                isSelected ? "Selected step. " + shorten(instruction, Math.max(20, width / 10))
+                    : shorten(instruction, Math.max(20, width / 10)),
+                isSelected ? GuideEditorUi.SELECTION_PRIMARY : GuideEditorUi.BUTTON, () -> {
                     if (!commitMetadata()) return;
                     selected = index;
                     buildUi();
@@ -97,7 +101,8 @@ final class QuickActionEditorScreen extends WindowScreen {
         ui.button(null, buttonX, buttonY + 34, buttonWidth, 28, "Delete", this::delete);
         ui.button(null, buttonX + buttonWidth + 6, buttonY + 34, buttonWidth, 28, "Move Up", () -> move(-1));
         ui.button(null, buttonX + (buttonWidth + 6) * 2, buttonY + 34, buttonWidth, 28, "Move Down", () -> move(1));
-        if (!status.isBlank()) ui.text(null, 12, height - 134, width - 24, status, GuideEditorUi.DANGER);
+        if (!status.isBlank()) ui.text(null, 12, height - 134, width - 24, status,
+            status.equals("Step duplicated.") ? GuideEditorUi.GOOD : GuideEditorUi.DANGER);
         ui.button(null, 12, height - 32, buttonWidth, 26, "Save Action", this::save);
         ui.button(null, width - buttonWidth - 12, height - 32, buttonWidth, 26, "Cancel",
             () -> Client.MINECRAFT.setScreenAndShow(parent));
@@ -112,16 +117,16 @@ final class QuickActionEditorScreen extends WindowScreen {
 
     private void duplicate() {
         if (!commitMetadata()) return;
-        if (!hasSelection()) return;
-        JsonArray steps = action.getAsJsonArray("steps");
-        JsonArray copy = new JsonArray();
-        for (int i = 0; i < steps.size(); i++) {
-            if (i == selected) copy.add(steps.get(i).deepCopy());
-            copy.add(steps.get(i));
+        try {
+            JsonArray duplicatedSteps = QuickActionStore.duplicateStep(action.getAsJsonArray("steps"), selected);
+            action.add("steps", duplicatedSteps);
+            selected++;
+            status = "Step duplicated.";
+            rebuild();
+        } catch (IllegalArgumentException exception) {
+            status = exception.getMessage();
+            rebuild();
         }
-        action.add("steps", copy);
-        selected++;
-        rebuild();
     }
 
     private void delete() {
@@ -210,7 +215,7 @@ final class QuickActionEditorScreen extends WindowScreen {
             return;
         }
         if (keyCode == InputConstants.KEY_TAB) {
-            ui.focusNext(Client.MINECRAFT.hasShiftDown());
+            ui.focusNext(modifiers.isShift());
             return;
         }
         if (keyCode == InputConstants.KEY_RETURN || keyCode == InputConstants.KEY_NUMPADENTER) {

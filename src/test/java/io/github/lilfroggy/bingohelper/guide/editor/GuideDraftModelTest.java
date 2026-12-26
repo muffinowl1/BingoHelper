@@ -5,6 +5,8 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
@@ -14,12 +16,24 @@ public final class GuideDraftModelTest {
         editingOperationsPreserveOrderAndUnknownData();
         messageCriteriaCannotBeBlank();
         roundTripsAdvancedGuidePropertiesWithoutFlattening();
+        prerequisiteBadgesAndPreviewsSummarizeNestedSteps();
         allRuntimeTypesHaveFactories();
         rejectsUnsafeDraftFileNames();
         neuItemRecordsKeepExactIDsAndCleanDisplayNames();
         neuCatalogIncludesVanillaAndCanonicalizesVariants();
         itemSearchMatchesWordsInAnyOrderAndRanksResults();
         quickActionsExpandOrderedStepsAsIndependentCopies();
+        quickActionCreationDoesNotReplaceExistingActions();
+        itemCountsParseLargeWholeNumbers();
+        duplicatedQuickActionStepsFollowAndSelectTheCopy();
+        enchantAndReforgeItemsRequireNonEmptyValues();
+        neuEnchantAndReforgeLookupsParseAndSearchOptions();
+        enhancementLookupsFilterByItemTypeLevelAndRarity();
+        editorKeybindingRoutingKeepsCtrlKOnAddStep();
+        startValidationFindsTheInvalidStep();
+        freshDraftCreationUsesUnusedNames();
+        stepSelectionSupportsSingleRangeAndToggleClicks();
+        activeGuideDraftMatchingPrefersLatestNameMatchAndStableHash();
         requirementSetsPreserveCompatibleItemMaps();
         guideEditsCanBeUndoneAndRedone();
         multiStepMovesPreserveSelectionOrder();
@@ -40,6 +54,8 @@ public final class GuideDraftModelTest {
         editorGroupsRemainIndependentFromDoTogether();
         editorGroupsFollowPlaybackOrder();
         creatingFolderKeepsSelectedNeighboringStepsInPlaybackOrder();
+        createdFolderProjectSurvivesDiskReload();
+        folderAndGroupNodeTogglesUpdateExpansionState();
         doTogetherKeepsEveryTreeRowInPlaybackOrder();
         doTogetherSetInMiddleKeepsEveryStepRowVisibleAndInOrder();
         startPlanKeepsNormalSelectedStep();
@@ -144,6 +160,25 @@ public final class GuideDraftModelTest {
         assert restored.get("highlightSlots").equals(step.get("highlightSlots"));
     }
 
+    private static void prerequisiteBadgesAndPreviewsSummarizeNestedSteps() {
+        JsonObject step = com.google.gson.JsonParser.parseString("""
+            {"prerequisites":[
+              {"type":"message","instruction":"Talk to the guide","criteria":"Welcome"},
+              {"type":"has","instruction":"Carry the item","items":{"ROGUE_SWORD":1}}
+            ]}
+            """).getAsJsonObject();
+        JsonObject message = step.getAsJsonArray("prerequisites").get(0).getAsJsonObject();
+        JsonObject itemRequirement = step.getAsJsonArray("prerequisites").get(1).getAsJsonObject();
+
+        assert GuidePrerequisiteSummary.count(step) == 2;
+        assert GuidePrerequisiteSummary.badgeText(step).equals("PRE 2");
+        assert GuidePrerequisiteSummary.typeLabel(message).equals("Message");
+        assert GuidePrerequisiteSummary.description(message).contains("Match: Welcome");
+        assert GuidePrerequisiteSummary.description(itemRequirement).contains("ROGUE_SWORD = 1");
+        assert GuidePrerequisiteSummary.count(new JsonObject()) == 0;
+        assert GuidePrerequisiteSummary.badgeText(new JsonObject()).isEmpty();
+    }
+
     private static void rejectsUnsafeDraftFileNames() {
         boolean rejected = false;
         try {
@@ -159,10 +194,12 @@ public final class GuideDraftModelTest {
     private static void neuItemRecordsKeepExactIDsAndCleanDisplayNames() {
         ItemCatalogStore.Item item = ItemCatalogStore.parseNeuItem(
             "{\"internalname\":\"ASPECT_OF_THE_END\",\"displayname\":\"§9Aspect of the End\"," +
+                "\"itemid\":\"minecraft:diamond_sword\"," +
                 "\"lore\":[\"§9Sharpness V\", \"§7Damage: +100\"]}");
         assert item.id().equals("ASPECT_OF_THE_END");
         assert item.name().equals("Aspect of the End");
         assert item.lore().equals(List.of("Sharpness V", "Damage: +100"));
+        assert item.vanillaItemId().equals("minecraft:diamond_sword");
     }
 
     private static void neuCatalogIncludesVanillaAndCanonicalizesVariants() {
@@ -270,6 +307,333 @@ public final class GuideDraftModelTest {
         assert action.getAsJsonArray("steps").get(0).getAsJsonObject().get("instruction").getAsString()
             .equals("Warp to ${destination}");
         assert GuideDraftStore.validationErrors(guide.toJson()).isEmpty();
+    }
+
+    private static void quickActionCreationDoesNotReplaceExistingActions() throws Exception {
+        Path temporaryDirectory = Files.createTempDirectory("bingohelper-quick-action-create");
+        Path actionDirectory = temporaryDirectory.resolve("actions");
+        try {
+            JsonObject step = messageStep();
+            step.addProperty("instruction", "Keep this step");
+            JsonObject action = QuickActionStore.create("Selected steps", List.of(step));
+            step.addProperty("instruction", "Edited after selection");
+            assert action.getAsJsonArray("steps").get(0).getAsJsonObject().get("instruction").getAsString()
+                .equals("Keep this step");
+            String fileName = QuickActionStore.fileName("Selected steps");
+            Path saved = QuickActionStore.saveNew(actionDirectory, fileName, action);
+            assert QuickActionStore.parse(Files.readString(saved)).getAsJsonArray("steps").get(0)
+                .getAsJsonObject().get("instruction").getAsString().equals("Keep this step");
+
+            JsonObject replacement = QuickActionStore.create("Replacement");
+            replacement.getAsJsonArray("steps").add(messageStep());
+            boolean rejected = false;
+            try {
+                QuickActionStore.saveNew(actionDirectory, fileName, replacement);
+            } catch (java.io.IOException expected) {
+                rejected = true;
+            }
+            assert rejected;
+            assert QuickActionStore.parse(Files.readString(saved)).get("name").getAsString()
+                .equals("Selected steps");
+        } finally {
+            deleteTree(temporaryDirectory);
+        }
+    }
+
+    private static void itemCountsParseLargeWholeNumbers() {
+        assert GuideItemCount.parse("640") == 640;
+        assert GuideItemCount.parse("2,147,483,647") == Integer.MAX_VALUE;
+        assert GuideItemCount.parse("2147483647") == Integer.MAX_VALUE;
+        for (String invalid : List.of("", "0", "-1", "1.5", "2,14", "2,147,483,648")) {
+            boolean rejected = false;
+            try {
+                GuideItemCount.parse(invalid);
+            } catch (IllegalArgumentException expected) {
+                rejected = true;
+            }
+            assert rejected : invalid;
+        }
+    }
+
+    private static void duplicatedQuickActionStepsFollowAndSelectTheCopy() {
+        JsonArray steps = new JsonArray();
+        JsonObject first = messageStep();
+        first.addProperty("instruction", "First");
+        JsonObject second = messageStep();
+        second.addProperty("instruction", "Second");
+        steps.add(first);
+        steps.add(second);
+
+        JsonArray duplicated = QuickActionStore.duplicateStep(steps, 0);
+        assert duplicated.size() == 3;
+        assert duplicated.get(0).getAsJsonObject().get("instruction").getAsString().equals("First");
+        assert duplicated.get(1).getAsJsonObject().get("instruction").getAsString().equals("First");
+        assert duplicated.get(2).getAsJsonObject().get("instruction").getAsString().equals("Second");
+
+        duplicated.get(1).getAsJsonObject().addProperty("instruction", "Edited copy");
+        assert duplicated.get(0).getAsJsonObject().get("instruction").getAsString().equals("First");
+        assert steps.size() == 2;
+    }
+
+    private static void enchantAndReforgeItemsRequireNonEmptyValues() {
+        JsonObject items = new JsonObject();
+        JsonObject enchant = GuideStepType.ENCHANT.createStep();
+        enchant.addProperty("instruction", "Enchant an item");
+        items.add("ASPECT_OF_THE_END", new JsonArray());
+        enchant.add("items", items);
+        GuideDraft draft = GuideDraft.create("Enchant validation");
+        draft.addStep(enchant, 0);
+        assert !GuideDraftStore.validationErrors(draft.toJson()).isEmpty();
+
+        JsonObject savedItems = draft.step(0).getAsJsonObject("items");
+        GuideItemRequirements.addValue(savedItems, "ASPECT_OF_THE_END", "Sharpness V");
+        assert savedItems.getAsJsonArray("ASPECT_OF_THE_END").size() == 1;
+        GuideItemRequirements.addValue(savedItems, "ASPECT_OF_THE_END", "Looting III");
+        assert savedItems.getAsJsonArray("ASPECT_OF_THE_END").size() == 2;
+        assert GuideDraftStore.validationErrors(draft.toJson()).isEmpty();
+        boolean duplicateRejected = false;
+        try {
+            GuideItemRequirements.addValue(items, "ASPECT_OF_THE_END", "sharpness v");
+        } catch (IllegalArgumentException expected) {
+            duplicateRejected = true;
+        }
+
+        assert duplicateRejected;
+
+        JsonObject reforgeItems = new JsonObject();
+        GuideItemRequirements.add(reforgeItems, "ASPECT_OF_THE_END", "Sharp");
+        assert reforgeItems.getAsJsonArray("ASPECT_OF_THE_END").get(0).getAsString().equals("Sharp");
+        boolean blankRejected = false;
+        try {
+            GuideItemRequirements.add(reforgeItems, "ANOTHER_ITEM", " ");
+        } catch (IllegalArgumentException expected) {
+            blankRejected = true;
+        }
+        assert blankRejected;
+    }
+
+    private static void neuEnchantAndReforgeLookupsParseAndSearchOptions() {
+        List<String> enchants = GuideEnhancementCatalogStore.parseEnchants("""
+            {"enchants":{"SWORD":["sharpness","ultimate_soul_eater"],"BOW":["power"]}}
+            """);
+        assert enchants.contains("Sharpness");
+        assert enchants.contains("Ultimate Soul Eater");
+        assert enchants.contains("Power");
+        assert GuideEnhancementCatalogStore.search(enchants, "soul eater")
+            .equals(List.of("Ultimate Soul Eater"));
+
+        List<String> reforges = GuideEnhancementCatalogStore.parseReforges("""
+            {"ancient":{"reforgeName":"Ancient","itemTypes":"SWORD"},
+             "fabled":{"reforgeName":"Fabled","itemTypes":"SWORD"}}
+            """);
+        assert reforges.containsAll(List.of("Ancient", "Fabled"));
+        assert GuideEnhancementCatalogStore.search(reforges, "fab").equals(List.of("Fabled"));
+    }
+
+    private static void enhancementLookupsFilterByItemTypeLevelAndRarity() {
+        GuideEnhancementCatalogStore.Catalog catalog = GuideEnhancementCatalogStore.parseCatalog("""
+            {"enchants":{
+              "SWORD":["sharpness","looting"],
+              "HELMET":["growth","protection","aqua_affinity","respiration"],
+              "FARMING_TOOL":["cultivating"],
+              "FARMING TOOL":["harvesting"],
+              "AXE":["efficiency","silk_touch"],
+              "PICKAXE":["efficiency","fortune","experience","smelting_touch"],
+              "CHESTPLATE":["growth","protection"],
+              "LEGGINGS":["growth","protection"],
+              "BOOTS":["growth","protection","depth_strider","feather_falling"]
+            }}
+            """, """
+            {"normal":{
+              "sharpness":{"loreName":"Sharpness","nbtName":"sharpness","maxLevel":7},
+              "looting":{"loreName":"Looting","nbtName":"looting_new","maxLevel":7},
+              "growth":{"loreName":"Growth","nbtName":"growth","maxLevel":5},
+              "protection":{"loreName":"Protection","nbtName":"protection","maxLevel":5},
+              "aqua_affinity":{"loreName":"Aqua Affinity","nbtName":"aqua_affinity","maxLevel":1},
+              "respiration":{"loreName":"Respiration","nbtName":"respiration","maxLevel":3},
+              "cultivating":{"loreName":"Cultivating","nbtName":"cultivating","maxLevel":5},
+              "harvesting":{"loreName":"Harvesting","nbtName":"harvesting","maxLevel":5},
+              "efficiency":{"loreName":"Efficiency","nbtName":"efficiency","maxLevel":5},
+              "silk_touch":{"loreName":"Silk Touch","nbtName":"silk_touch","maxLevel":1},
+              "fortune":{"loreName":"Fortune","nbtName":"fortune","maxLevel":3},
+              "experience":{"loreName":"Experience","nbtName":"experience","maxLevel":3},
+              "smelting_touch":{"loreName":"Smelting Touch","nbtName":"smelting_touch","maxLevel":1},
+              "depth_strider":{"loreName":"Depth Strider","nbtName":"depth_strider","maxLevel":3},
+              "feather_falling":{"loreName":"Feather Falling","nbtName":"feather_falling","maxLevel":5}
+            }}
+            """, """
+            {
+              "ancient":{"reforgeName":"Ancient","itemTypes":"SWORD","requiredRarities":["EPIC"]},
+              "sharp":{"reforgeName":"Sharp","itemTypes":"SWORD","requiredRarities":["EPIC"]},
+              "fabled":{"reforgeName":"Fabled","itemTypes":"SWORD","requiredRarities":["LEGENDARY"]},
+              "pure":{"reforgeName":"Pure","itemTypes":"ARMOR","requiredRarities":["RARE"]},
+              "spicy":{"reforgeName":"Spicy","itemTypes":"SWORD/ROD","requiredRarities":["LEGENDARY"]},
+              "refined":{"reforgeName":"Refined","itemTypes":"PICKAXE","requiredRarities":["EPIC"]},
+              "fortified":{"reforgeName":"Fortified","itemTypes":"EQUIPMENT","requiredRarities":["RARE"]}
+            }
+            """);
+        ItemCatalogStore.Item epicSword = new ItemCatalogStore.Item("TEST_SWORD", "Test Sword",
+            List.of("EPIC SWORD"), "minecraft:diamond_sword");
+        ItemCatalogStore.Item rareHelmet = new ItemCatalogStore.Item("TEST_HELMET", "Test Helmet",
+            List.of("RARE HELMET"), "minecraft:diamond_helmet");
+        ItemCatalogStore.Item unknownRaritySword = new ItemCatalogStore.Item("TEST_SWORD", "Test Sword",
+            List.of("Sword description"), "minecraft:diamond_sword");
+        ItemCatalogStore.Item fishingRod = new ItemCatalogStore.Item("TEST_FISHING_ROD", "Test Fishing Rod",
+            List.of("LEGENDARY FISHING ROD"), "minecraft:fishing_rod");
+        ItemCatalogStore.Item drill = new ItemCatalogStore.Item("GEMSTONE_DRILL_1", "Gemstone Drill",
+            List.of("EPIC PICKAXE"), "minecraft:diamond_pickaxe");
+        ItemCatalogStore.Item ring = new ItemCatalogStore.Item("WOLF_RING", "Wolf Ring",
+            List.of("RARE ACCESSORY"), "minecraft:skull");
+        ItemCatalogStore.Item farmingTool = new ItemCatalogStore.Item("TEST_HOE", "Test Hoe",
+            List.of("RARE HOE"), "minecraft:diamond_hoe");
+        ItemCatalogStore.Item cleaver = new ItemCatalogStore.Item("CLEAVER", "Cleaver",
+            List.of("EPIC SWORD"), "minecraft:diamond_sword");
+        ItemCatalogStore.Item rareCleaver = new ItemCatalogStore.Item("CLEAVER", "Cleaver",
+            List.of("RARE SWORD"), "minecraft:diamond_sword");
+
+        List<GuideEnhancementCatalogStore.LookupOption> swordEnchants =
+            GuideEnhancementCatalogStore.enchantOptions(catalog, epicSword, "sharpness");
+        assert swordEnchants.size() == 7;
+        assert swordEnchants.get(0).value().equals("Sharpness I");
+        assert swordEnchants.get(6).value().equals("Sharpness VII");
+        assert GuideEnhancementCatalogStore.recommendedEnchantOptions(catalog, epicSword).stream()
+            .map(GuideEnhancementCatalogStore.LookupOption::value).toList()
+            .equals(List.of("Sharpness V", "Looting III"));
+        assert GuideEnhancementCatalogStore.enchantOptions(catalog, rareHelmet, "sharpness").isEmpty();
+        assert GuideEnhancementCatalogStore.enchantOptions(catalog, rareHelmet, "growth").size() == 5;
+        assert GuideEnhancementCatalogStore.recommendedEnchantOptions(catalog, rareHelmet).stream()
+            .map(GuideEnhancementCatalogStore.LookupOption::value).toList().equals(List.of(
+                "Protection V", "Growth V", "Aqua Affinity I", "Respiration III"));
+        List<GuideEnhancementCatalogStore.LookupOption> farmingEnchants =
+            GuideEnhancementCatalogStore.enchantOptions(catalog, farmingTool, "ing");
+        assert farmingEnchants.stream().anyMatch(option -> option.value().equals("Cultivating I"));
+        assert farmingEnchants.stream().anyMatch(option -> option.value().equals("Harvesting I"));
+        assert GuideEnhancementCatalogStore.recommendedEnchantOptions(catalog, farmingTool).stream()
+            .map(GuideEnhancementCatalogStore.LookupOption::value).toList()
+            .equals(List.of("Harvesting V"));
+
+        List<GuideEnhancementCatalogStore.LookupOption> swordReforges =
+            GuideEnhancementCatalogStore.reforgeOptions(catalog, epicSword, "");
+        assert swordReforges.stream().map(GuideEnhancementCatalogStore.LookupOption::value)
+            .toList().equals(List.of("Ancient", "Sharp"));
+        assert GuideEnhancementCatalogStore.reforgeOptions(catalog, rareHelmet, "")
+            .stream().map(GuideEnhancementCatalogStore.LookupOption::value).toList().equals(List.of("Pure"));
+        assert GuideEnhancementCatalogStore.reforgeOptions(catalog, unknownRaritySword, "").isEmpty();
+        assert GuideEnhancementCatalogStore.reforgeOptions(catalog, fishingRod, "")
+            .stream().anyMatch(option -> option.value().equals("Spicy"));
+        assert GuideEnhancementCatalogStore.reforgeOptions(catalog, drill, "")
+            .stream().anyMatch(option -> option.value().equals("Refined"));
+        assert GuideEnhancementCatalogStore.reforgeOptions(catalog, ring, "")
+            .stream().anyMatch(option -> option.value().equals("Fortified"));
+        assert GuideEnhancementCatalogStore.recommendedReforgeOptions(catalog, cleaver).stream()
+            .map(GuideEnhancementCatalogStore.LookupOption::value).toList().equals(List.of("Sharp"));
+        assert GuideEnhancementCatalogStore.recommendedReforgeOptions(catalog, rareCleaver).isEmpty();
+        assert GuideEnhancementCatalogStore.recommendedReforgeOptions(catalog, epicSword).isEmpty();
+    }
+
+    private static void editorKeybindingRoutingKeepsCtrlKOnAddStep() {
+        int control = com.mojang.blaze3d.platform.InputConstants.MOD_CONTROL;
+        int shift = com.mojang.blaze3d.platform.InputConstants.MOD_SHIFT;
+        assert GuideEditorShortcuts.actionFor(
+            com.mojang.blaze3d.platform.InputConstants.KEY_K, control) ==
+            GuideEditorShortcuts.Action.ADD_STEP;
+        assert GuideEditorShortcuts.actionFor(
+            com.mojang.blaze3d.platform.InputConstants.KEY_I, control | shift) ==
+            GuideEditorShortcuts.Action.OPEN_QUICK_ACTIONS;
+        assert GuideEditorShortcuts.actionFor(
+            com.mojang.blaze3d.platform.InputConstants.KEY_Z, control | shift) ==
+            GuideEditorShortcuts.Action.REDO;
+        assert GuideEditorShortcuts.actionFor(
+            com.mojang.blaze3d.platform.InputConstants.KEY_K, 0) == null;
+    }
+
+    private static void startValidationFindsTheInvalidStep() {
+        assert GuideStartPlan.invalidStepIndex(
+            "data.steps[189]: must be valid to one and only one schema, but 0 found", 211) == 189;
+        assert GuideStartPlan.invalidStepIndex("Guide is invalid.", 211) == -1;
+        assert GuideStartPlan.invalidStepIndex("data.steps[211]: invalid", 211) == -1;
+    }
+
+    private static void freshDraftCreationUsesUnusedNames() throws Exception {
+        Path temporaryDirectory = Files.createTempDirectory("bingohelper-fresh-draft");
+        try {
+            GuideDraft existing = GuideDraft.create("Original");
+            Path originalPath = GuideDraftStore.saveNew(temporaryDirectory, "copy-draft.json", existing);
+            GuideDraft copy = GuideDraft.create("Copy");
+            Path copyPath = GuideDraftStore.saveNewUnique(temporaryDirectory, "copy-draft", copy);
+            assert copyPath.getFileName().toString().equals("copy-draft-1.json");
+            assert GuideDraftStore.load(temporaryDirectory, originalPath).name().equals("Original");
+            assert GuideDraftStore.load(temporaryDirectory, copyPath).name().equals("Copy");
+        } finally {
+            deleteTree(temporaryDirectory);
+        }
+    }
+
+    private static void stepSelectionSupportsSingleRangeAndToggleClicks() {
+        StepSelection.State state = StepSelection.click(java.util.Set.of(), -1, -1, 1,
+            StepSelection.Mode.SINGLE, 6);
+        assert state.selected().equals(java.util.Set.of(1));
+        assert state.primary() == 1 && state.anchor() == 1;
+
+        state = StepSelection.click(state.selected(), state.primary(), state.anchor(), 4,
+            StepSelection.Mode.RANGE, 6);
+        assert state.selected().equals(java.util.Set.of(1, 2, 3, 4));
+        assert state.primary() == 4 && state.anchor() == 1;
+
+        state = StepSelection.click(state.selected(), state.primary(), state.anchor(), 2,
+            StepSelection.Mode.TOGGLE, 6);
+        assert state.selected().equals(java.util.Set.of(1, 3, 4));
+        assert state.primary() == 4 && state.anchor() == 1;
+
+        state = StepSelection.click(state.selected(), state.primary(), state.anchor(), 0,
+            StepSelection.Mode.TOGGLE, 6);
+        assert state.selected().equals(java.util.Set.of(0, 1, 3, 4));
+        assert state.primary() == 0 && state.anchor() == 0;
+    }
+
+    private static void activeGuideDraftMatchingPrefersLatestNameMatchAndStableHash() throws Exception {
+        GuideDraft active = GuideDraft.create("Current");
+        active.root().getAsJsonObject("data").addProperty("stepIndex", 4);
+        String initialHash = GuideProjectStore.activeGuideHash(active);
+        active.root().getAsJsonObject("data").addProperty("stepIndex", 0);
+        assert GuideProjectStore.activeGuideHash(active).equals(initialHash);
+
+        Path temporaryDirectory = Files.createTempDirectory("bingohelper-draft-match");
+        Path draftDirectory = temporaryDirectory.resolve("drafts");
+        Path projectDirectory = temporaryDirectory.resolve("projects");
+        try {
+            GuideDraft exact = GuideDraft.parse(active.toJson());
+            exact.setName("Renamed saved draft");
+            JsonObject exactProject = GuideProjectStore.create(exact);
+            GuideProjectStore.setActiveGuideHash(exactProject, initialHash);
+            Path oldPath = GuideDraftStore.save(draftDirectory, "older.json", exact);
+            GuideProjectStore.save(projectDirectory, "older.json", exactProject, exact);
+
+            GuideDraft newer = GuideDraft.create("Current");
+            JsonObject differentStep = messageStep();
+            differentStep.addProperty("instruction", "Different active version");
+            newer.addStep(differentStep, 0);
+            JsonObject newerProject = GuideProjectStore.create(newer);
+            GuideProjectStore.setActiveGuideHash(newerProject, GuideProjectStore.activeGuideHash(newer));
+            Path newPath = GuideDraftStore.save(draftDirectory, "newer.json", newer);
+            GuideProjectStore.save(projectDirectory, "newer.json", newerProject, newer);
+            Files.setLastModifiedTime(oldPath, FileTime.fromMillis(1_000));
+            Files.setLastModifiedTime(newPath, FileTime.fromMillis(2_000));
+            assert GuideDraftStore.matchingGuideName(draftDirectory, "current").equals(List.of(newPath));
+
+            GuideDraftStore.ActiveGuideMatch match = GuideDraftStore.findActiveGuideMatch(
+                draftDirectory, projectDirectory, active).orElseThrow();
+            assert match.path().equals(oldPath);
+            assert !match.changed();
+
+            active.addStep(messageStep(), 0);
+            assert !GuideProjectStore.activeGuideHash(active).equals(initialHash);
+            match = GuideDraftStore.findActiveGuideMatch(draftDirectory, projectDirectory, active).orElseThrow();
+            assert match.path().equals(newPath);
+            assert match.changed();
+        } finally {
+            deleteTree(temporaryDirectory);
+        }
     }
 
     private static void guideEditsCanBeUndoneAndRedone() {
@@ -820,6 +1184,66 @@ public final class GuideDraftModelTest {
         assert rejected;
     }
 
+    private static void createdFolderProjectSurvivesDiskReload() throws Exception {
+        Path temporaryDirectory = Files.createTempDirectory("bingohelper-folder-reopen");
+        Path draftDirectory = temporaryDirectory.resolve("drafts");
+        Path projectDirectory = temporaryDirectory.resolve("projects");
+        try {
+            GuideDraft draft = togetherDraft(5);
+            JsonObject project = attachProject(draft);
+            String folderId = GuideProjectStore.createFolderWithSteps(project, draft, "root", "Saved folder",
+                List.of(1, 2));
+            String fileName = "folder-reopen.json";
+            List<String> expectedOrder = GuideProjectStore.rows(project).stream()
+                .map(GuideProjectStore.Row::id).toList();
+            GuideDraftStore.save(draftDirectory, fileName, draft);
+            GuideProjectStore.save(projectDirectory, fileName, project, draft);
+
+            Path savedDraftPath = draftDirectory.resolve(fileName);
+            GuideDraft reopenedDraft = GuideDraftStore.load(draftDirectory, savedDraftPath);
+            JsonObject reopenedProject = GuideProjectStore.load(projectDirectory, fileName, reopenedDraft);
+            List<GuideProjectStore.Row> reopenedRows = GuideProjectStore.rows(reopenedProject);
+            assert reopenedRows.stream().map(GuideProjectStore.Row::id).toList().equals(expectedOrder);
+            assert reopenedRows.stream().anyMatch(row -> row.id().equals(folderId) &&
+                row.type().equals("folder") && row.name().equals("Saved folder"));
+            assert reopenedRows.stream().filter(row -> row.type().equals("step") &&
+                (row.id().equals(reopenedDraft.stepId(1)) || row.id().equals(reopenedDraft.stepId(2))))
+                .allMatch(row -> folderId.equals(row.parentId()));
+        } finally {
+            deleteTree(temporaryDirectory);
+        }
+    }
+
+    private static void folderAndGroupNodeTogglesUpdateExpansionState() {
+        GuideDraft draft = togetherDraft(4);
+        JsonObject project = attachProject(draft);
+        String folderId = GuideProjectStore.createFolderWithSteps(project, draft, "root", "Folder", List.of(0, 1));
+        String groupId = GuideProjectStore.createStepGroup(project, draft, List.of(2, 3), "Group");
+
+        assert GuideProjectStore.isNodeExpanded(project, folderId, "folder");
+        assert !GuideProjectStore.toggleNode(project, draft, folderId, "folder");
+        assert !GuideProjectStore.rows(project).stream().anyMatch(row ->
+            row.type().equals("step") && row.parentId().equals(folderId));
+        assert GuideProjectStore.toggleNode(project, draft, folderId, "folder");
+
+        assert GuideProjectStore.isNodeExpanded(project, groupId, "group");
+        assert !GuideProjectStore.toggleNode(project, draft, groupId, "group");
+        assert !GuideProjectStore.rows(project).stream().anyMatch(row ->
+            row.type().equals("step") && row.parentId().equals(groupId));
+        assert GuideProjectStore.toggleNode(project, draft, groupId, "group");
+
+        GuideProjectStore.renameFolder(project, folderId, "Renamed folder");
+        assert GuideProjectStore.rows(project).stream().anyMatch(row ->
+            row.id().equals(folderId) && row.name().equals("Renamed folder"));
+        GuideProjectStore.renameStepGroup(project, draft, groupId, "Renamed group");
+        assert GuideProjectStore.rows(project).stream().anyMatch(row ->
+            row.id().equals(groupId) && row.name().equals("Renamed group"));
+        GuideProjectStore.removeStepGroup(project, draft, groupId);
+        GuideProjectStore.deleteFolder(project, folderId);
+        assert GuideProjectStore.rows(project).stream().noneMatch(row ->
+            row.id().equals(groupId) || row.id().equals(folderId));
+    }
+
     private static void doTogetherKeepsEveryTreeRowInPlaybackOrder() {
         GuideDraft draft = togetherDraft(6);
         JsonObject project = attachProject(draft);
@@ -1164,6 +1588,13 @@ public final class GuideDraftModelTest {
         JsonObject project = GuideProjectStore.create(draft);
         draft.attachProject(project);
         return project;
+    }
+
+    private static void deleteTree(Path directory) throws Exception {
+        if (!Files.exists(directory)) return;
+        try (var paths = Files.walk(directory)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+        }
     }
 
     private static void externalPlaceFormatsMergeWithoutOverwritingManualEntries() throws Exception {

@@ -10,6 +10,7 @@ import gg.essential.elementa.components.UIContainer;
 import gg.essential.elementa.components.UIText;
 import gg.essential.elementa.components.input.UITextInput;
 import gg.essential.elementa.components.input.UIMultilineTextInput;
+import gg.essential.elementa.constraints.CenterConstraint;
 import gg.essential.elementa.constraints.PixelConstraint;
 import gg.essential.universal.UKeyboard;
 import io.github.lilfroggy.bingohelper.Client;
@@ -36,6 +37,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import com.mojang.blaze3d.platform.InputConstants;
 import io.github.lilfroggy.bingohelper.util.Scheduler;
@@ -50,6 +52,10 @@ public final class GuideEditorScreen extends WindowScreen {
     private int selectionAnchor = -1;
     private final Set<Integer> selectedSteps = new LinkedHashSet<>();
     private final Set<String> selectedGroupIds = new LinkedHashSet<>();
+    /** Folder row selected in the tree ("" when none); its actions show in Step Details. */
+    private String selectedFolderId = "";
+    private UIBlock quickActionButton;
+    private int quickActionButtonWidth;
     private final GuideEditorUi ui;
     private ScrollComponent treeScroll;
     private ScrollComponent detailScroll;
@@ -68,6 +74,7 @@ public final class GuideEditorScreen extends WindowScreen {
     private String treeActionMessage = "";
     private boolean treeActionError;
     private int treePanelWidth;
+    private int treeStatusWidth;
     private int detailPanelWidth;
     private String searchQuery = "";
     private String placeIslandFilter = "";
@@ -81,6 +88,8 @@ public final class GuideEditorScreen extends WindowScreen {
     private String popupError = "";
     private String popupInputValue;
     private String popupCountValue;
+    private String popupCountItemId = "";
+    private String popupRequirementItemId = "";
     private UITextInput popupInput;
     private String popupSavedNoteId;
     private String popupSelectedItemId = "";
@@ -89,8 +98,12 @@ public final class GuideEditorScreen extends WindowScreen {
     private boolean itemCatalogLoading;
     private boolean itemCatalogLoaded;
     private String itemCatalogError = "";
+    private GuideEnhancementCatalogStore.Catalog enhancementCatalog;
+    private boolean enhancementCatalogLoading;
+    private String enhancementCatalogError = "";
     private UIText popupErrorLabel;
     private String popupGroupId = "";
+    private int prerequisitePreviewStepIndex = -1;
     private UIBlock doTogetherButton;
     private String hoveredProblemStepId = "";
     private String hoverStatusBackup = "";
@@ -103,6 +116,11 @@ public final class GuideEditorScreen extends WindowScreen {
     private String dragTargetType = "";
     private boolean treeDragActive;
     private boolean popupFolderMovesSelection;
+    private GuideDraft pendingFreshGuideDraft;
+    private GuideDraft pendingCurrentDraft;
+    private JsonObject pendingCurrentProject;
+    private Path pendingCurrentDraftPath;
+    private String pendingCurrentGuideHash;
     private final Map<String, UITextInput> themeInputs = new HashMap<>();
     private final SavedNoteStore savedNoteStore = new SavedNoteStore();
     private final Map<String, String> themeInputValues = new HashMap<>();
@@ -153,6 +171,7 @@ public final class GuideEditorScreen extends WindowScreen {
         ui.clear();
         if (draft == null) {
             buildMenu();
+            if (!popupMode.isEmpty()) buildPopup();
             editorInitialized = true;
             return;
         }
@@ -177,11 +196,12 @@ public final class GuideEditorScreen extends WindowScreen {
         ui.button(null, x, y + 38, menuWidth, 30, "Open saved guide",
             () -> Client.MINECRAFT.setScreenAndShow(new GuideDraftListScreen(this)));
         ui.button(null, x, y + 76, menuWidth, 30, "Edit current guide", this::loadCurrentGuide);
-        ui.button(null, x, y + 114, menuWidth, 30, "Import guide from clipboard", this::importClipboard);
-        ui.button(null, x, y + 152, menuWidth, 30, "Places",
+        ui.button(null, x, y + 114, menuWidth, 30, "Start fresh copy", this::startFreshCopy);
+        ui.button(null, x, y + 152, menuWidth, 30, "Import guide from clipboard", this::importClipboard);
+        ui.button(null, x, y + 190, menuWidth, 30, "Places",
             () -> Client.MINECRAFT.setScreenAndShow(new PlaceScreen(this, null)));
-        ui.button(null, x, y + 190, menuWidth, 30, "Restore previous guide", this::restorePreviousGuide);
-        ui.button(null, x, y + 228, menuWidth, 30, "Close",
+        ui.button(null, x, y + 228, menuWidth, 30, "Restore previous guide", this::restorePreviousGuide);
+        ui.button(null, x, y + 266, menuWidth, 30, "Close",
             () -> Client.MINECRAFT.setScreenAndShow(null));
         statusLabel = ui.text(null, x, height - 34, menuWidth, status,
             errorStatus ? GuideEditorUi.DANGER : GuideEditorUi.GOOD);
@@ -189,40 +209,52 @@ public final class GuideEditorScreen extends WindowScreen {
 
     private void buildEditorUi() {
         ui.panel(null, 0, 0, width, height, GuideEditorUi.BACKGROUND);
-        int topHeight = designPx(56);
+        int margin = Math.max(8, designPx(14));
+        int gap = Math.max(6, designPx(8));
+        int rowGap = Math.max(4, designPx(6));
+        int rowMargin = Math.max(4, designPx(8));
+        int buttonHeight = ui.buttonHeight(designPx(32));
+        int rowHeight = Math.max(buttonHeight, designPx(44));
+        int titleWidth = Math.min(designPx(160), Math.max(designPx(72), width / 6));
+        int newWidth = ui.buttonWidth("New bingo", designPx(112));
+        int exportWidth = ui.buttonWidth("Export", designPx(78));
+        int captureWidth = ui.buttonWidth("Capture", designPx(92));
+        int menuWidth = ui.buttonWidth("Menu", designPx(66));
+        int saveWidth = Math.max(designPx(72), ui.textWidth(saveState));
+        int searchMinimum = Math.max(80, designPx(54));
+        int singleRowWidth = 2 * margin + titleWidth + gap + newWidth + gap + searchMinimum +
+            gap + saveWidth + gap + menuWidth + gap + captureWidth + gap + exportWidth;
+        boolean wrapActions = singleRowWidth > width;
+        int topHeight = wrapActions
+            ? 2 * rowMargin + rowHeight + rowGap + buttonHeight
+            : Math.max(designPx(56), 2 * rowMargin + rowHeight);
         UIBlock top = ui.panel(null, 0, 0, width, topHeight, GuideEditorUi.SURFACE);
-        int margin = designPx(14);
-        int gap = designPx(8);
-        int buttonHeight = designPx(32);
-        int buttonY = Math.max(0, (topHeight - buttonHeight) / 2);
-        int exportWidth = designPx(78);
-        int captureWidth = designPx(92);
-        int menuWidth = designPx(66);
-        int saveWidth = designPx(72);
+        int firstRowY = wrapActions ? rowMargin : Math.max(rowMargin, (topHeight - rowHeight) / 2);
+        int buttonY = firstRowY + (rowHeight - buttonHeight) / 2;
+        int actionsY = wrapActions ? firstRowY + rowHeight + rowGap : buttonY;
         int right = width - margin;
         int exportX = right - exportWidth;
-        ui.button(top, exportX, buttonY, exportWidth, buttonHeight, "Export", this::exportGuide);
+        ui.button(top, exportX, actionsY, exportWidth, buttonHeight, "Export", this::exportGuide);
         right = exportX - gap;
         int captureX = right - captureWidth;
-        ui.button(top, captureX, buttonY, captureWidth, buttonHeight, "Capture", () -> showPopup("capture"));
+        ui.button(top, captureX, actionsY, captureWidth, buttonHeight, "Capture", () -> showPopup("capture"));
         right = captureX - gap;
         int menuX = right - menuWidth;
-        ui.button(top, menuX, buttonY, menuWidth, buttonHeight, "Menu", () -> showPopup("guide-menu"));
+        ui.button(top, menuX, actionsY, menuWidth, buttonHeight, "Menu", () -> showPopup("guide-menu"));
         right = menuX - gap;
         int saveX = right - saveWidth;
-        saveStateLabel = ui.text(top, saveX, buttonY, saveWidth, saveState, GuideEditorUi.GOOD);
+        saveStateLabel = ui.text(top, saveX, actionsY + Math.max(0, (buttonHeight - GuideEditorUi.TEXT_HEIGHT) / 2),
+            saveWidth, ui.fitText(saveState, saveWidth), GuideEditorUi.GOOD);
 
         int titleX = margin;
-        int titleWidth = Math.min(designPx(160), Math.max(designPx(72), width / 6));
-        ui.text(top, titleX, buttonY, titleWidth,
-            shorten(draft.name(), Math.max(10, titleWidth / 7)), GuideEditorUi.TEXT);
+        ui.text(top, titleX, firstRowY + Math.max(0, (rowHeight - GuideEditorUi.TEXT_HEIGHT) / 2),
+            titleWidth, ui.fitText(draft.name(), titleWidth), GuideEditorUi.TEXT);
         int newX = titleX + titleWidth + gap;
-        int newWidth = designPx(112);
         ui.button(top, newX, buttonY, newWidth, buttonHeight, "New bingo", () -> showPopup("new-bingo"));
         int searchX = newX + newWidth + gap;
-        int searchWidth = Math.max(designPx(54), saveX - gap - searchX);
-        searchInput = ui.textInput(top, searchX, buttonY, searchWidth, designPx(44),
-            "Add step, quick action or folder… (Ctrl+K)", searchQuery);
+        int searchWidth = Math.max(20, (wrapActions ? width - margin : saveX - gap) - searchX);
+        searchInput = ui.textInput(top, searchX, firstRowY, searchWidth, rowHeight,
+            "Search guide steps… (Ctrl+F)", searchQuery);
 
         int paneY = topHeight + designPx(10);
         int paneHeight = Math.max(designPx(180), height - paneY - designPx(50));
@@ -239,7 +271,7 @@ public final class GuideEditorScreen extends WindowScreen {
             status.isBlank() ? (fileName == null ? "Unsaved draft" : "Draft saved") : status,
             errorStatus ? GuideEditorUi.DANGER : GuideEditorUi.GOOD);
         ui.text(null, margin, height - designPx(18), width - 2 * margin,
-            "Ctrl+K add · Ctrl+G Do Together · Ctrl+D duplicate · Ctrl+Z/Y undo/redo · Tab/Enter · Esc",
+            "Ctrl+K add step · Ctrl+F search · Ctrl+G Do Together · Ctrl+D duplicate · Ctrl+Z/Y undo/redo",
             GuideEditorUi.MUTED);
     }
 
@@ -250,12 +282,37 @@ public final class GuideEditorScreen extends WindowScreen {
 
     private void buildTreePanel(UIBlock panel, int panelWidth, int panelHeight) {
         treePanelWidth = panelWidth;
-        int height = designPx(32);
-        int gap = designPx(5);
-        int x = designPx(8);
+        int buttonHeight = ui.buttonHeight(designPx(32));
+        int gap = Math.max(4, designPx(5));
+        int left = Math.max(4, designPx(8));
+        int x = left;
         int y = designPx(8);
-        int folderWidth = designPx(92);
-        ui.button(panel, x, y, folderWidth, height, "New folder", () -> {
+        int rowRight = panelWidth - left;
+        int[] widths = {
+            ui.buttonWidth("New folder", designPx(92)),
+            ui.buttonWidth("Add step", designPx(74)),
+            Math.max(ui.buttonWidth("Do Together", designPx(104)),
+                ui.buttonWidth("Ungroup", designPx(104))),
+            ui.buttonWidth("Up", designPx(36)),
+            ui.buttonWidth("Down", designPx(36)),
+            ui.buttonWidth("Duplicate", designPx(78)),
+            ui.buttonWidth("Delete", designPx(62)),
+            ui.buttonWidth("Undo", designPx(54)),
+            ui.buttonWidth("Redo", designPx(54))
+        };
+        int[] rowXs = new int[widths.length];
+        int[] rowYs = new int[widths.length];
+        int row = 0;
+        for (int i = 0; i < widths.length; i++) {
+            if (x + widths[i] > rowRight && x > left) {
+                row++;
+                x = left;
+            }
+            rowXs[i] = x;
+            rowYs[i] = y + row * (buttonHeight + gap);
+            x += widths[i] + gap;
+        }
+        ui.button(panel, rowXs[0], rowYs[0], widths[0], buttonHeight, "New folder", () -> {
             if (project == null) {
                 setTreeActionFeedback("Project folder metadata is unavailable.", true);
                 setStatus("Project folder metadata is unavailable.", true);
@@ -276,27 +333,32 @@ public final class GuideEditorScreen extends WindowScreen {
             popupFolderMovesSelection = true;
             showPopup("new-folder");
         });
-        x += folderWidth + gap;
-        int togetherWidth = designPx(104);
-        doTogetherButton = ui.button(panel, x, y, togetherWidth, height,
+        ui.button(panel, rowXs[1], rowYs[1], widths[1], buttonHeight, "Add step",
+            () -> showPopup("step-types"));
+        doTogetherButton = ui.button(panel, rowXs[2], rowYs[2], widths[2], buttonHeight,
             doTogetherActionLabel(), this::toggleDoTogether);
-        x += togetherWidth + gap;
-        int arrowWidth = designPx(36);
-        ui.button(panel, x, y, arrowWidth, height, "↑", () -> moveStep(-1));
-        x += arrowWidth + gap;
-        ui.button(panel, x, y, arrowWidth, height, "↓", () -> moveStep(1));
-        x += arrowWidth + gap;
-        int duplicateWidth = designPx(78);
-        ui.button(panel, x, y, duplicateWidth, height, "Duplicate", this::duplicateStep);
-        x += duplicateWidth + gap;
-        int deleteWidth = designPx(62);
-        ui.button(panel, x, y, deleteWidth, height, "Delete", this::removeStep);
-        treeActionStatus = ui.text(panel, designPx(10), y + height + designPx(3),
-            panelWidth - designPx(20), treeActionMessage.isBlank()
-                ? draft.steps().size() + " steps" : shorten(treeActionMessage, Math.max(10, panelWidth / 6)),
-            treeActionMessage.isBlank() ? GuideEditorUi.MUTED :
-                treeActionError ? GuideEditorUi.DANGER : GuideEditorUi.GOOD);
-        int scrollY = y + height + designPx(24);
+        ui.button(panel, rowXs[3], rowYs[3], widths[3], buttonHeight, "Up", () -> moveStep(-1));
+        ui.button(panel, rowXs[4], rowYs[4], widths[4], buttonHeight, "Down", () -> moveStep(1));
+        ui.button(panel, rowXs[5], rowYs[5], widths[5], buttonHeight, "Duplicate", this::duplicateStep);
+        ui.button(panel, rowXs[6], rowYs[6], widths[6], buttonHeight, "Delete", this::removeStep);
+        ui.button(panel, rowXs[7], rowYs[7], widths[7], buttonHeight, "Undo", this::undo);
+        ui.button(panel, rowXs[8], rowYs[8], widths[8], buttonHeight, "Redo", this::redo);
+        int rows = row + 1;
+        int statusY = y + rows * buttonHeight + (rows - 1) * gap + designPx(3);
+        quickActionButtonWidth = ui.buttonWidth("Save as quick action", designPx(150));
+        int quickActionsButtonWidth = ui.buttonWidth("Insert action", designPx(88));
+        int quickActionButtonX = panelWidth - left - quickActionButtonWidth;
+        int quickActionsButtonX = quickActionButtonX - gap - quickActionsButtonWidth;
+        treeStatusWidth = Math.max(1, quickActionsButtonX - designPx(10) - gap);
+        treeActionStatus = ui.text(panel, designPx(10), statusY, treeStatusWidth, treeStatusText(),
+            treeStatusColor());
+        ui.button(panel, quickActionsButtonX, Math.max(0, statusY - 6), quickActionsButtonWidth, 20,
+            "Insert action", this::openQuickActions);
+        quickActionButton = ui.button(panel, quickActionButtonX + quickActionsButtonWidth + gap,
+            Math.max(0, statusY - 6), quickActionButtonWidth, 20, "Save as quick action",
+            this::beginSaveQuickAction);
+        if (selectedSteps.isEmpty()) quickActionButton.hide(true);
+        int scrollY = statusY + Math.max(26, designPx(22));
         treeScroll = ui.scroll(panel, designPx(8), scrollY, panelWidth - designPx(16),
             Math.max(designPx(90), panelHeight - scrollY - designPx(8)));
         treeContent = new UIContainer();
@@ -328,13 +390,39 @@ public final class GuideEditorScreen extends WindowScreen {
         refreshDetails();
     }
 
+    private String treeStatusText() {
+        String text;
+        if (!treeActionMessage.isBlank()) text = treeActionMessage;
+        else if (!selectedSteps.isEmpty()) text = selectedSteps.size() + " selected";
+        else text = draft.steps().size() + " steps";
+        return ui.fitText(text, Math.max(20, treeStatusWidth));
+    }
+
+    private Color treeStatusColor() {
+        if (!treeActionMessage.isBlank()) return treeActionError ? GuideEditorUi.DANGER : GuideEditorUi.GOOD;
+        return selectedSteps.isEmpty() ? GuideEditorUi.MUTED : GuideEditorUi.SELECTION_EDGE;
+    }
+
+    /** Keeps "N selected" and the Save-as-quick-action button in step with the current selection. */
+    private void updateSelectionChrome() {
+        if (treeActionStatus != null) {
+            treeActionStatus.setText(treeStatusText());
+            treeActionStatus.setColor(treeStatusColor());
+        }
+        if (quickActionButton == null || quickActionButton.getParent() == null) return;
+        boolean attached = quickActionButton.getParent().getChildren().contains(quickActionButton);
+        if (selectedSteps.isEmpty() && attached) quickActionButton.hide(true);
+        else if (!selectedSteps.isEmpty() && !attached) quickActionButton.unhide(true);
+    }
+
     private void refreshTree() {
         if (treeScroll == null || treeContent == null) return;
+        updateSelectionChrome();
         updateDoTogetherButtonLabel();
         float scrollY = treeScroll.getVerticalOffset();
         for (UIComponent child : new ArrayList<>(treeContent.getChildren())) treeContent.removeChild(child);
         List<GuideProjectStore.Row> rows = treeRows();
-        int rowHeight = designPx(36);
+        int rowHeight = Math.max(20, designPx(36));
         treeContent.setHeight(new PixelConstraint(Math.max(1, rows.size() * rowHeight)));
         for (int i = 0; i < rows.size(); i++) {
             GuideProjectStore.Row row = rows.get(i);
@@ -347,16 +435,17 @@ public final class GuideEditorScreen extends WindowScreen {
                 UIBlock disclosure = ui.panel(treeContent, indent, y + 1,
                     designPx(28), rowHeight - 2,
                     GuideEditorUi.SURFACE);
-                ui.text(disclosure, designPx(8), 0, designPx(14),
+                UIText disclosureLabel = ui.text(disclosure, designPx(8), 0, designPx(14),
                     row.expanded() ? "▾" : "▸", GuideEditorUi.TEXT);
+                disclosureLabel.setY(new CenterConstraint());
                 disclosure.onMouseClickConsumer(event -> {
-                    if (event.getMouseButton() == 0) toggleGroupCollapsed(row.id());
+                    if (event.getMouseButton() == 0) toggleTreeNode(row.id(), "group");
                 });
                 UIBlock groupRow = ui.panel(treeContent, indent + designPx(30), y + 1,
                     Math.max(34, rowWidth - designPx(30)), rowHeight - 2, color);
-                ui.text(groupRow, designPx(8), 0, Math.max(1, rowWidth - designPx(48)),
-                    row.name(),
-                    GuideEditorUi.ACCENT);
+                UIText groupLabel = ui.text(groupRow, designPx(8), 0,
+                    Math.max(1, rowWidth - designPx(48)), row.name(), GuideEditorUi.ACCENT);
+                groupLabel.setY(new CenterConstraint());
                 groupRow.onMouseClickConsumer(event -> {
                     if (event.getMouseButton() == 1) {
                         selectTreeGroup(row.id(), false);
@@ -368,17 +457,28 @@ public final class GuideEditorScreen extends WindowScreen {
                 continue;
             }
             if (row.type().equals("folder")) {
-                UIBlock folderRow = ui.panel(treeContent, indent, y + 1, rowWidth, rowHeight - 2,
-                    GuideEditorUi.BUTTON);
-                ui.text(folderRow, designPx(8), 0, rowWidth - designPx(16),
-                    (row.expanded() ? "▾  " : "▸  ") + row.name(), GuideEditorUi.TEXT);
+                boolean folderSelected = row.id().equals(selectedFolderId);
+                UIBlock folderDisclosure = ui.panel(treeContent, indent, y + 1,
+                    designPx(28), rowHeight - 2, GuideEditorUi.SURFACE);
+                UIText folderArrow = ui.text(folderDisclosure, designPx(8), 0, designPx(14),
+                    row.expanded() ? "▾" : "▸", GuideEditorUi.TEXT);
+                folderArrow.setY(new CenterConstraint());
+                folderDisclosure.onMouseClickConsumer(event -> {
+                    if (event.getMouseButton() == 0) toggleTreeNode(row.id(), "folder");
+                });
+                UIBlock folderRow = ui.panel(treeContent, indent + designPx(30), y + 1,
+                    Math.max(34, rowWidth - designPx(30)), rowHeight - 2,
+                    folderSelected ? GuideEditorUi.SELECTION_PRIMARY : GuideEditorUi.BUTTON);
+                UIText folderLabel = ui.text(folderRow, designPx(8), 0,
+                    Math.max(1, rowWidth - designPx(48)), row.name(), GuideEditorUi.TEXT);
+                folderLabel.setY(new CenterConstraint());
                 folderRow.onMouseClickConsumer(event -> {
                     if (event.getMouseButton() == 1) {
                         popupFolderId = row.id();
                         showPopup("folder-context");
                     } else if (event.getMouseButton() == 0) {
                         beginTreeDrag(row.id(), row.type());
-                        toggleFolder(row.id());
+                        selectTreeFolder(row.id());
                     }
                 });
                 folderRow.onMouseEnterRunnable(() -> setDragTarget(row.id(), row.type()));
@@ -389,9 +489,14 @@ public final class GuideEditorScreen extends WindowScreen {
             JsonObject step = draft.step(stepIndex);
             boolean primary = stepIndex == selectedStep;
             boolean selected = selectedSteps.contains(stepIndex);
-            Color rowColor = primary ? GuideEditorUi.SELECTED :
-                selected ? new Color(0x28, 0x37, 0x50) : GuideEditorUi.BUTTON;
+            Color rowColor = primary ? GuideEditorUi.SELECTION_PRIMARY :
+                selected ? GuideEditorUi.SELECTION : GuideEditorUi.BUTTON;
             UIBlock stepRow = ui.panel(treeContent, indent, y + 1, rowWidth, rowHeight - 2, rowColor);
+            if (selected) {
+                // Bright edge on the right so a selected row stays obvious even next to group/Do Together bars.
+                ui.panel(stepRow, rowWidth - designPx(3), 0, designPx(3), rowHeight - 2,
+                    GuideEditorUi.SELECTION_EDGE);
+            }
             JsonObject group = project == null ? null : GuideProjectStore.stepGroupForStep(project, row.id());
             if (group != null) ui.panel(stepRow, 0, 0, designPx(3), rowHeight - 2, GuideEditorUi.ACCENT);
             String doTogetherId = doTogetherSetForStep(row.id());
@@ -406,20 +511,45 @@ public final class GuideEditorScreen extends WindowScreen {
             }
             String stepTypeId = step.has("type") ? step.get("type").getAsString() : "unknown";
             String title = stepTitle(stepIndex);
-            int tagWidth = Math.min(designPx(64), Math.max(designPx(40), rowWidth / 4));
-            int textWidth = Math.max(1, rowWidth - tagWidth - designPx(26));
+            String typeLabelText = shortTypeTag(stepTypeId);
+            int tagWidth = Math.max(designPx(64), ui.textWidth(typeLabelText) + 16);
+            Color issueColor = stepIssueColor(stepIndex);
+            String prerequisiteBadge = GuidePrerequisiteSummary.badgeText(step);
+            int badgeWidth = prerequisiteBadge.isBlank() ? 0
+                : Math.max(designPx(34), ui.buttonWidth(prerequisiteBadge, designPx(42)));
+            int issueWidth = issueColor == null ? 0 : designPx(20);
+            int badgeX = rowWidth - tagWidth - designPx(24) - issueWidth - badgeWidth;
+            int textRight = prerequisiteBadge.isBlank()
+                ? rowWidth - tagWidth - (issueColor == null ? designPx(12) : designPx(28))
+                : badgeX - designPx(6);
+            int textWidth = Math.max(1, textRight - designPx(8));
             String dueLabel = isDueHere(stepIndex) ? "  ·  DUE HERE" : "";
-            ui.text(stepRow, designPx(8), 0, textWidth,
-                shorten((stepIndex + 1) + ". " + title + dueLabel, Math.max(8, textWidth / 6)),
+            String titlePrefix = (stepIndex + 1) + ". ";
+            String rowLabel = titlePrefix + title + dueLabel;
+            if (ui.textWidth(rowLabel) > textWidth) {
+                int titleWidth = textWidth - ui.textWidth(titlePrefix) - ui.textWidth(dueLabel);
+                rowLabel = titleWidth > 0
+                    ? titlePrefix + ui.fitText(title, titleWidth) + dueLabel
+                    : ui.fitText(rowLabel, textWidth);
+            }
+            UIText stepLabel = ui.text(stepRow, designPx(8), 0, textWidth, rowLabel,
                 isDueHere(stepIndex) ? GuideEditorUi.WARNING : GuideEditorUi.TEXT);
+            stepLabel.setY(new CenterConstraint());
             UIBlock typeTag = ui.panel(stepRow, rowWidth - tagWidth - designPx(4), 0,
                 tagWidth, rowHeight - 2, GuideEditorUi.SURFACE);
-            ui.text(typeTag, designPx(4), 0, tagWidth - designPx(6), shortTypeTag(stepTypeId),
-                GuideEditorUi.MUTED);
-            Color issueColor = stepIssueColor(stepIndex);
+            UIText typeLabel = ui.text(typeTag, 0, 0, tagWidth, typeLabelText, GuideEditorUi.MUTED);
+            typeLabel.setX(new CenterConstraint());
+            typeLabel.setY(new CenterConstraint());
+            if (!prerequisiteBadge.isBlank()) {
+                ui.button(stepRow, badgeX, 0, badgeWidth, rowHeight - 2, prerequisiteBadge,
+                    () -> openPrerequisitePreview(stepIndex));
+            }
             String issueReason = stepIssueReason(stepIndex);
-            if (issueColor != null) ui.text(stepRow, rowWidth - tagWidth - designPx(20), 0,
-                designPx(16), "!", issueColor);
+            if (issueColor != null) {
+                UIText issueMark = ui.text(stepRow, rowWidth - tagWidth - designPx(20), 0,
+                    designPx(16), "!", issueColor);
+                issueMark.setY(new CenterConstraint());
+            }
             stepRow.onMouseClickConsumer(event -> {
                 if (event.getMouseButton() == 1) {
                     if (!selectedSteps.contains(stepIndex)) selectOnly(stepIndex);
@@ -525,6 +655,14 @@ public final class GuideEditorScreen extends WindowScreen {
             buildGroupDetails(contentWidth);
             return;
         }
+        if (project != null && !selectedFolderId.isEmpty()) {
+            buildFolderDetails(contentWidth);
+            return;
+        }
+        if (selectedSteps.size() > 1) {
+            buildMultiSelectionDetails(contentWidth);
+            return;
+        }
         if (!hasSelection()) {
             ui.text(detailContent, 12, 12, contentWidth - 24,
                 "Select a step to edit and preview it.", GuideEditorUi.MUTED);
@@ -542,27 +680,40 @@ public final class GuideEditorScreen extends WindowScreen {
         String stepId = draft.stepId(selectedStep);
         JsonObject metadata = project == null ? null : GuideProjectStore.stepMetadata(project, stepId);
         int margin = designPx(14);
-        int gap = designPx(8);
+        int gap = Math.max(4, designPx(8));
         int fieldWidth = Math.max(designPx(160), contentWidth - 2 * margin);
-        int buttonHeight = designPx(32);
-        int inputHeight = designPx(44);
+        int buttonHeight = ui.buttonHeight(designPx(32));
+        int inputHeight = Math.max(20, designPx(44));
+        int startWidth = ui.buttonWidth("▶ Start from here", designPx(150));
+        int prerequisiteWidth = ui.buttonWidth(prerequisitesButtonLabel(step), designPx(132));
+        boolean wrapHeaderButtons = startWidth + prerequisiteWidth + gap > contentWidth - 2 * margin;
+        int headerButtonY = designPx(5);
+        int headerButtonBottom = headerButtonY + buttonHeight;
         ui.text(detailContent, margin, designPx(8), fieldWidth - designPx(210),
             labelForType(typeId) + "  ·  " + (selectedStep + 1) + " / " + draft.steps().size(),
             GuideEditorUi.MUTED);
-        int startWidth = designPx(150);
-        ui.button(detailContent, contentWidth - margin - startWidth, designPx(5),
-            startWidth, buttonHeight, "▶ Start from here", this::startFromSelectedStep);
-        int prerequisiteWidth = designPx(132);
-        ui.button(detailContent, contentWidth - 2 * margin - startWidth - prerequisiteWidth,
-            designPx(5), prerequisiteWidth, buttonHeight, prerequisitesButtonLabel(step),
-            this::editPrerequisites);
+        if (wrapHeaderButtons) {
+            ui.button(detailContent, margin, headerButtonY, startWidth, buttonHeight,
+                "▶ Start from here", this::startFromSelectedStep);
+            ui.button(detailContent, margin, headerButtonY + buttonHeight + gap,
+                prerequisiteWidth, buttonHeight, prerequisitesButtonLabel(step), this::editPrerequisites);
+            headerButtonBottom += buttonHeight + gap;
+        } else {
+            ui.button(detailContent, contentWidth - margin - startWidth, headerButtonY,
+                startWidth, buttonHeight, "▶ Start from here", this::startFromSelectedStep);
+            ui.button(detailContent, contentWidth - margin - startWidth - gap - prerequisiteWidth,
+                headerButtonY, prerequisiteWidth, buttonHeight, prerequisitesButtonLabel(step),
+                this::editPrerequisites);
+        }
 
+        int statusY = Math.max(designPx(40), headerButtonBottom + Math.max(8, designPx(8)));
         if (!startStatus.isBlank()) {
-            ui.text(detailContent, margin, designPx(40), fieldWidth,
+            ui.text(detailContent, margin, statusY, fieldWidth,
                 shorten(startStatus, Math.max(12, fieldWidth / 6)),
                 startStatus.startsWith("Can't start:") ? GuideEditorUi.DANGER : GuideEditorUi.GOOD);
         }
-        int cursorY = designPx(startStatus.isBlank() ? 48 : 68);
+        int cursorY = Math.max(designPx(startStatus.isBlank() ? 48 : 68),
+            statusY + (startStatus.isBlank() ? 0 : Math.max(20, designPx(24))));
         ui.text(detailContent, margin, cursorY, fieldWidth, "TITLE", GuideEditorUi.MUTED);
         cursorY += designPx(20);
         if (metadata != null) {
@@ -615,19 +766,23 @@ public final class GuideEditorScreen extends WindowScreen {
 
         if (isEnchantOrReforgeType(typeId) && step.has("items") && step.get("items").isJsonObject()
             && !step.getAsJsonObject("items").isEmpty()) {
-            int setWidth = designPx(112);
+            int setWidth = ui.buttonWidth("Save Set", designPx(112));
+            int applyWidth = ui.buttonWidth("Apply Set", designPx(112));
+            boolean wrapSetButtons = setWidth + applyWidth + gap > fieldWidth;
             ui.button(detailContent, margin, cursorY, setWidth, buttonHeight, "Save Set",
                 this::saveCurrentRequirementSet);
-            ui.button(detailContent, margin + setWidth + gap, cursorY, setWidth, buttonHeight,
+            ui.button(detailContent, wrapSetButtons ? margin : margin + setWidth + gap,
+                cursorY + (wrapSetButtons ? buttonHeight + gap : 0), applyWidth, buttonHeight,
                 "Apply Set", this::openSavedRequirementSets);
-            cursorY += buttonHeight + gap;
+            cursorY += (wrapSetButtons ? 2 * buttonHeight + gap : buttonHeight) + gap;
         }
 
-        ui.text(detailContent, margin, cursorY, fieldWidth - designPx(78), "NOTE (OPTIONAL)",
+        int savedWidth = ui.buttonWidth("Saved", designPx(72));
+        ui.text(detailContent, margin, cursorY, fieldWidth - savedWidth - gap, "NOTE (OPTIONAL)",
             GuideEditorUi.MUTED);
         if (metadata != null) {
-            ui.button(detailContent, margin + fieldWidth - designPx(72), cursorY - designPx(5),
-                designPx(72), designPx(26), "Saved", this::openSavedNotes);
+            ui.button(detailContent, margin + fieldWidth - savedWidth, cursorY - designPx(5),
+                savedWidth, designPx(26), "Saved", this::openSavedNotes);
             cursorY += designPx(22);
             int noteHeight = designPx(84);
             noteInput = ui.multilineTextInput(detailContent, margin, cursorY, fieldWidth, noteHeight,
@@ -643,7 +798,7 @@ public final class GuideEditorScreen extends WindowScreen {
         cursorY += buttonHeight + gap;
         ui.text(detailContent, margin, cursorY, fieldWidth, "WALK TO (OPTIONAL)", GuideEditorUi.MUTED);
         cursorY += designPx(20);
-        int placeWidth = designPx(92);
+        int placeWidth = ui.buttonWidth("Places", designPx(92));
         navToInput = ui.textInput(detailContent, margin, cursorY, fieldWidth - placeWidth - gap,
             inputHeight, "Navigation target", step.has("navTo") ? step.get("navTo").getAsString() : "");
         ui.button(detailContent, margin + fieldWidth - placeWidth, cursorY, placeWidth,
@@ -662,14 +817,21 @@ public final class GuideEditorScreen extends WindowScreen {
                 "DUE HERE  ·  next step waits for this Do Together set", GuideEditorUi.WARNING);
             cursorY += designPx(28);
         }
-        int editWidth = designPx(150);
+        int editWidth = ui.buttonWidth("More step fields", designPx(150));
+        int waypointsWidth = ui.buttonWidth("Waypoints", designPx(150));
+        boolean wrapEditButtons = !isEnchantOrReforgeType(typeId) &&
+            editWidth + waypointsWidth + gap > fieldWidth;
         if (!isEnchantOrReforgeType(typeId)) {
             ui.button(detailContent, margin, cursorY, editWidth, buttonHeight,
                 "More step fields", this::editSelected);
         }
-        ui.button(detailContent, margin + editWidth + gap, cursorY, editWidth, buttonHeight,
+        ui.button(detailContent, !isEnchantOrReforgeType(typeId) && !wrapEditButtons
+                ? margin + editWidth + gap : margin,
+            cursorY + (wrapEditButtons ? buttonHeight + gap : 0), waypointsWidth, buttonHeight,
             "Waypoints", this::editWaypoints);
-        detailContent.setHeight(new PixelConstraint(Math.max(cursorY + buttonHeight + gap, designPx(180))));
+        detailContent.setHeight(new PixelConstraint(Math.max(
+            cursorY + (wrapEditButtons ? 2 * buttonHeight + gap : buttonHeight) + gap,
+            designPx(180))));
     }
 
     private int buildItemsEditor(JsonObject step, String typeId, int x, int cursorY,
@@ -678,12 +840,15 @@ public final class GuideEditorScreen extends WindowScreen {
         ui.text(detailContent, x, cursorY, fieldWidth, "ITEMS", GuideEditorUi.MUTED);
         cursorY += designPx(22);
         com.google.gson.JsonElement items = step.get("items");
-        int rowHeight = designPx(42);
+        int rowHeight = Math.max(buttonHeight, designPx(42));
         if (items.isJsonObject() && isEnchantOrReforgeType(typeId)) {
             return renderEnchantOrReforgeTags(x, cursorY, fieldWidth, buttonHeight, step);
         }
         if (items.isJsonObject() && isCountItemsType(typeId)) {
             JsonObject counts = items.getAsJsonObject();
+            ui.text(detailContent, x, cursorY, fieldWidth, "Click a quantity to enter it directly.",
+                GuideEditorUi.MUTED);
+            cursorY += designPx(18);
             for (Map.Entry<String, com.google.gson.JsonElement> entry : counts.entrySet()) {
                 if (!entry.getValue().isJsonPrimitive() || !entry.getValue().getAsJsonPrimitive().isNumber()) {
                     ui.text(detailContent, x, cursorY, fieldWidth,
@@ -692,17 +857,20 @@ public final class GuideEditorScreen extends WindowScreen {
                     break;
                 }
                 int count = entry.getValue().getAsInt();
-                int control = designPx(32);
-                int countWidth = designPx(38);
-                int controlX = x + fieldWidth - (2 * control + countWidth + 2 * designPx(3));
+                String formattedCount = GuideItemCount.format(count);
+                int decrementWidth = ui.buttonWidth("−", designPx(32));
+                int incrementWidth = ui.buttonWidth("+", designPx(32));
+                int countWidth = ui.buttonWidth(formattedCount, designPx(48));
+                int controlGap = Math.max(3, designPx(3));
+                int controlX = x + fieldWidth - (decrementWidth + incrementWidth + countWidth + 2 * controlGap);
                 ui.text(detailContent, x, cursorY, Math.max(1, controlX - x - designPx(8)),
                     itemDisplayName(entry.getKey()), GuideEditorUi.TEXT);
-                ui.button(detailContent, controlX, cursorY, control, buttonHeight, "−",
+                ui.button(detailContent, controlX, cursorY, decrementWidth, buttonHeight, "−",
                     () -> changeItemCount(entry.getKey(), -1));
-                ui.text(detailContent, controlX + control + designPx(3), cursorY, countWidth,
-                    Integer.toString(count), GuideEditorUi.TEXT);
-                ui.button(detailContent, controlX + control + countWidth + 2 * designPx(3),
-                    cursorY, control, buttonHeight, "+", () -> changeItemCount(entry.getKey(), 1));
+                ui.button(detailContent, controlX + decrementWidth + controlGap, cursorY, countWidth,
+                    buttonHeight, formattedCount, () -> openItemCountPopup(entry.getKey(), count));
+                ui.button(detailContent, controlX + decrementWidth + controlGap + countWidth + controlGap,
+                    cursorY, incrementWidth, buttonHeight, "+", () -> changeItemCount(entry.getKey(), 1));
                 cursorY += rowHeight;
             }
             ui.button(detailContent, x, cursorY, designPx(112), buttonHeight, "+ Add item",
@@ -715,7 +883,7 @@ public final class GuideEditorScreen extends WindowScreen {
             for (com.google.gson.JsonElement element : itemIds) {
                 if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isString()) continue;
                 String itemId = element.getAsString();
-                int removeWidth = designPx(70);
+                int removeWidth = ui.buttonWidth("Remove", designPx(70));
                 ui.text(detailContent, x, cursorY, fieldWidth - removeWidth - designPx(8),
                     itemDisplayName(itemId), GuideEditorUi.TEXT);
                 ui.button(detailContent, x + fieldWidth - removeWidth, cursorY, removeWidth,
@@ -738,22 +906,30 @@ public final class GuideEditorScreen extends WindowScreen {
     private int renderEnchantOrReforgeTags(int x, int cursorY, int fieldWidth, int buttonHeight,
                                             JsonObject step) {
         JsonObject items = step.getAsJsonObject("items");
-        int rowHeight = designPx(42);
-        int tagHeight = designPx(26);
+        int rowHeight = Math.max(buttonHeight, designPx(42));
+        int tagHeight = Math.max(buttonHeight, designPx(26));
         for (Map.Entry<String, com.google.gson.JsonElement> entry : items.entrySet()) {
             if (!entry.getValue().isJsonArray()) continue;
             String itemId = entry.getKey();
             JsonArray values = entry.getValue().getAsJsonArray();
-            ui.text(detailContent, x, cursorY, fieldWidth - designPx(70) - designPx(8),
+            int removeWidth = ui.buttonWidth("Remove", designPx(66));
+            int addValueWidth = ui.buttonWidth("Add value", designPx(76));
+            int buttonGap = Math.max(3, designPx(4));
+            ui.text(detailContent, x, cursorY,
+                Math.max(1, fieldWidth - removeWidth - addValueWidth - buttonGap - designPx(8)),
                 itemDisplayName(itemId), GuideEditorUi.TEXT);
-            ui.button(detailContent, x + fieldWidth - designPx(70), cursorY, designPx(70),
+            int addValueX = x + fieldWidth - removeWidth - buttonGap - addValueWidth;
+            ui.button(detailContent, addValueX, cursorY, addValueWidth, buttonHeight, "Add value",
+                () -> openItemRequirementValuePopup(itemId));
+            ui.button(detailContent, x + fieldWidth - removeWidth, cursorY, removeWidth,
                 buttonHeight, "Remove", () -> removeItem(itemId));
             cursorY += rowHeight;
             for (int i = 0; i < values.size(); i++) {
                 final String val = values.get(i).getAsString();
                 ui.text(detailContent, x + designPx(10), cursorY, fieldWidth - designPx(80), val,
                     GuideEditorUi.TEXT);
-                ui.button(detailContent, x + fieldWidth - designPx(60), cursorY, designPx(50),
+                int removeValueWidth = ui.buttonWidth("−", designPx(50));
+                ui.button(detailContent, x + fieldWidth - removeValueWidth, cursorY, removeValueWidth,
                     buttonHeight, "−", () -> removeValue(itemId, val));
                 cursorY += tagHeight;
             }
@@ -881,12 +1057,63 @@ public final class GuideEditorScreen extends WindowScreen {
         if (!step.has("items") || !step.get("items").isJsonObject()) return;
         JsonObject items = step.getAsJsonObject("items");
         int current = items.has(itemId) ? items.get(itemId).getAsInt() : 0;
+        if (delta > 0 && current == Integer.MAX_VALUE) {
+            setStatus("The item count is already at the maximum supported value.", true);
+            return;
+        }
         draft.checkpoint();
         if (current + delta <= 0) items.remove(itemId);
         else items.addProperty(itemId, current + delta);
         autosaveDraft();
         refreshTree();
         refreshDetails();
+    }
+
+    private void openItemCountPopup(String itemId, int count) {
+        popupCountItemId = itemId;
+        showPopup("edit-item-count");
+        popupCountValue = GuideItemCount.format(count);
+        if (popupCountInput != null) {
+            popupCountInput.setText(popupCountValue);
+            ui.focusComponent(popupCountInput);
+        }
+    }
+
+    private void saveItemCountPopup() {
+        if (!hasSelection() || popupCountItemId.isBlank() || popupCountInput == null) return;
+        String input = popupCountInput.getText();
+        int count;
+        try {
+            count = GuideItemCount.parse(input);
+        } catch (IllegalArgumentException exception) {
+            popupCountValue = input;
+            popupError = exception.getMessage();
+            buildUi();
+            if (popupCountInput != null) ui.focusComponent(popupCountInput);
+            return;
+        }
+
+        JsonObject step = draft.step(selectedStep);
+        if (!step.has("items") || !step.get("items").isJsonObject() ||
+            !step.getAsJsonObject("items").has(popupCountItemId)) {
+            popupError = "This item is no longer in the selected step.";
+            buildUi();
+            return;
+        }
+        JsonObject items = step.getAsJsonObject("items");
+        int current = items.get(popupCountItemId).getAsInt();
+        if (current != count) {
+            draft.checkpoint();
+            items.addProperty(popupCountItemId, count);
+            autosaveDraft();
+        }
+        String itemId = popupCountItemId;
+        popupCountItemId = "";
+        popupCountValue = null;
+        showPopup("");
+        refreshTree();
+        refreshDetails();
+        setStatus(itemDisplayName(itemId) + " count set to " + GuideItemCount.format(count) + ".", false);
     }
 
     private void removeItem(String itemId) {
@@ -918,6 +1145,57 @@ public final class GuideEditorScreen extends WindowScreen {
         loadItemCatalog();
     }
 
+    private void openItemRequirementValuePopup(String itemId) {
+        popupRequirementItemId = itemId;
+        showPopup("add-item-requirement-value");
+        popupInputValue = "";
+        popupError = "";
+        if (popupInput != null) popupInput.setText("");
+        if (popupInput != null) ui.focusComponent(popupInput);
+        loadItemCatalog();
+        loadEnhancementCatalog();
+    }
+
+    private void saveItemRequirementValue() {
+        saveItemRequirementValue(popupInput == null ? "" : popupInput.getText());
+    }
+
+    private void saveItemRequirementValue(String submittedValue) {
+        if (!hasSelection() || popupRequirementItemId.isBlank()) return;
+        String value = submittedValue.trim();
+        if (value.isBlank()) {
+            popupError = "Enter the exact enchantment lore text or reforge name.";
+            showPopup(popupMode);
+            if (popupInput != null) ui.focusComponent(popupInput);
+            return;
+        }
+        JsonObject step = draft.step(selectedStep);
+        if (!step.has("items") || !step.get("items").isJsonObject() ||
+            !isEnchantOrReforgeType(step.get("type").getAsString())) {
+            popupError = "The selected step no longer supports item requirements.";
+            popupRequirementItemId = "";
+            showPopup("");
+            setStatus(popupError, true);
+            return;
+        }
+        String itemId = popupRequirementItemId;
+        try {
+            draft.checkpoint();
+            GuideItemRequirements.addValue(step.getAsJsonObject("items"), itemId, value);
+            autosaveDraft();
+            popupRequirementItemId = "";
+            popupInputValue = null;
+            showPopup("");
+            refreshTree();
+            refreshDetails();
+            setStatus("Requirement added to " + itemDisplayName(itemId) + ".", false);
+        } catch (IllegalArgumentException exception) {
+            popupError = exception.getMessage();
+            showPopup(popupMode);
+            if (popupInput != null) ui.focusComponent(popupInput);
+        }
+    }
+
     private void addItemFromPopup() {
         if (!hasSelection()) return;
         String itemId = popupSelectedItemId;
@@ -929,19 +1207,31 @@ public final class GuideEditorScreen extends WindowScreen {
         }
         JsonObject step = draft.step(selectedStep);
         com.google.gson.JsonElement items = step.get("items");
+        if (items.isJsonObject() && isEnchantOrReforgeType(step.get("type").getAsString())) {
+            if (items.getAsJsonObject().has(itemId)) {
+                popupError = "That item is already in this step.";
+                showPopup(popupMode);
+                if (popupInput != null) ui.focusComponent(popupInput);
+                return;
+            }
+            openItemRequirementValuePopup(itemId);
+            return;
+        }
+        int count = 1;
+        if (items.isJsonObject() && isCountItemsType(step.get("type").getAsString())) {
+            try {
+                count = GuideItemCount.parse(popupCountInput == null ? "1" : popupCountInput.getText());
+            } catch (IllegalArgumentException exception) {
+                popupError = exception.getMessage();
+                showPopup(popupMode);
+                if (popupCountInput != null) ui.focusComponent(popupCountInput);
+                return;
+            }
+        }
         try {
             draft.checkpoint();
             if (items.isJsonObject() && isCountItemsType(step.get("type").getAsString())) {
-                int count = Integer.parseInt(popupCountInput == null ? "1" : popupCountInput.getText().trim());
-                if (count < 1) {
-                    throw new IllegalArgumentException("Enter a positive count for this item.");
-                }
                 items.getAsJsonObject().addProperty(itemId, count);
-            } else if (items.isJsonObject() && isEnchantOrReforgeType(step.get("type").getAsString())) {
-                if (items.getAsJsonObject().has(itemId)) {
-                    throw new IllegalArgumentException("That item is already in this step.");
-                }
-                items.getAsJsonObject().add(itemId, new JsonArray());
             } else if (items.isJsonArray() && isStringItemListType(step.get("type").getAsString())) {
                 for (com.google.gson.JsonElement element : items.getAsJsonArray()) {
                     if (element.getAsString().equals(itemId)) {
@@ -957,9 +1247,6 @@ public final class GuideEditorScreen extends WindowScreen {
             showPopup("");
             refreshTree();
             refreshDetails();
-        } catch (NumberFormatException exception) {
-            popupError = "Enter a whole-number item count.";
-            showPopup(popupMode);
         } catch (IllegalArgumentException exception) {
             popupError = exception.getMessage() == null ? "Could not add that item." : exception.getMessage();
             showPopup(popupMode);
@@ -994,6 +1281,67 @@ public final class GuideEditorScreen extends WindowScreen {
                 else buildUi();
             }
         }));
+    }
+
+    private void loadEnhancementCatalog() {
+        if (enhancementCatalogLoading || enhancementCatalog != null) return;
+        enhancementCatalogLoading = true;
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return GuideEnhancementCatalogStore.load();
+            } catch (IOException exception) {
+                throw new CompletionException(exception);
+            }
+        }).whenComplete((catalog, error) -> Client.MINECRAFT.schedule(() -> {
+            enhancementCatalogLoading = false;
+            if (error != null) {
+                Throwable cause = error;
+                while (cause.getCause() != null) cause = cause.getCause();
+                enhancementCatalogError = cause.getMessage() == null
+                    ? "Could not load the NEU enchant and reforge catalog." : cause.getMessage();
+            } else {
+                enhancementCatalog = catalog;
+                enhancementCatalogError = "";
+            }
+            if (editorInitialized && popupMode.equals("add-item-requirement-value")) {
+                buildUi();
+                if (popupInput != null) ui.focusComponent(popupInput);
+            }
+        }));
+    }
+
+    private ItemCatalogStore.Item itemForRequirementPopup() {
+        for (ItemCatalogStore.Item item : itemCatalog) {
+            if (item.id().equalsIgnoreCase(ItemCatalogStore.normalizeItemId(popupRequirementItemId))) {
+                return item;
+            }
+        }
+        return null;
+    }
+
+    private String enhancementEmptyMessage(ItemCatalogStore.Item item, boolean enchant) {
+        if (itemCatalogLoading) return "Loading NEU item type data...";
+        if (item == null) return "Item type is not available from NEU; custom values still work.";
+        if (GuideEnhancementCatalogStore.itemTypes(item).isEmpty()) {
+            return "Could not determine this item's type; custom values still work.";
+        }
+        if (!enchant && GuideEnhancementCatalogStore.itemRarity(item).isBlank()) {
+            return "NEU item rarity is unavailable; custom reforges still work.";
+        }
+        if (enchant && (popupInputValue == null || popupInputValue.isBlank())) {
+            return "No guide picks for this item yet. Search compatible enchant levels above.";
+        }
+        return "No matching values for this item.";
+    }
+
+    private List<GuideEnhancementCatalogStore.LookupOption> matchingEnhancementOptions() {
+        if (enhancementCatalog == null || !hasSelection()) return List.of();
+        ItemCatalogStore.Item item = itemForRequirementPopup();
+        if (item == null) return List.of();
+        String type = draft.step(selectedStep).get("type").getAsString();
+        return type.equals("enchant")
+            ? GuideEnhancementCatalogStore.enchantOptions(enhancementCatalog, item, popupInputValue)
+            : GuideEnhancementCatalogStore.reforgeOptions(enhancementCatalog, item, popupInputValue);
     }
 
     private List<ItemCatalogStore.Item> matchingPopupItems() {
@@ -1138,31 +1486,102 @@ public final class GuideEditorScreen extends WindowScreen {
         ui.text(detailContent, 12, 88, fieldWidth,
             "Groups are editor-only; they do not change Do Together or guide playback.",
             GuideEditorUi.MUTED);
-        ui.button(detailContent, 12, 126, Math.min(196, fieldWidth), 28, "Rename Group", () -> {
-            popupGroupId = groupId;
-            showPopup("group-name");
-            if (popupInput != null) ui.focusComponent(popupInput);
-        });
-        ui.button(detailContent, 12, 160, Math.min(196, fieldWidth), 28,
-            group.has("collapsed") && group.get("collapsed").getAsBoolean()
-                ? "Expand Group" : "Collapse Group",
-            () -> toggleGroupCollapsed(groupId));
-        ui.button(detailContent, 12, 194, Math.min(196, fieldWidth), 28,
-            "Remove Group", () -> removeStructuralGroup(groupId));
+        boolean groupExpanded = GuideProjectStore.isNodeExpanded(project, groupId, "group");
+        buildNodeActionButtons(126, fieldWidth, groupExpanded, "Group", true,
+            () -> {
+                popupGroupId = groupId;
+                showPopup("group-name");
+                if (popupInput != null) ui.focusComponent(popupInput);
+            },
+            () -> toggleTreeNode(groupId, "group"),
+            () -> removeStructuralGroup(groupId));
+    }
+
+    private void buildMultiSelectionDetails(int contentWidth) {
+        int fieldWidth = Math.max(24, contentWidth - 24);
+        ui.text(detailContent, 12, 12, fieldWidth, selectedSteps.size() + " steps selected", GuideEditorUi.TEXT);
+        ui.text(detailContent, 12, 38, fieldWidth,
+            "Shift+click selects a range, Ctrl+click adds or removes a step.", GuideEditorUi.MUTED);
+        int height = Math.max(28, designPx(32));
+        int width = Math.min(Math.max(designPx(220), ui.buttonWidth("Save as quick action", 0)), fieldWidth);
+        GuideEditorUi.StackedLayout layout = GuideEditorUi.stackedLayout(72, height, 6, 1);
+        ui.button(detailContent, 12, layout.ys()[0], width, height, "Save as quick action",
+            this::beginSaveQuickAction);
+        detailContent.setHeight(new PixelConstraint(Math.max(layout.bottom() + 6, designPx(180))));
+    }
+
+    private void buildFolderDetails(int contentWidth) {
+        int fieldWidth = Math.max(24, contentWidth - 24);
+        String folderId = selectedFolderId;
+        String name = folderName(folderId);
+        if (name.isBlank() || project == null) {
+            selectedFolderId = "";
+            ui.text(detailContent, 12, 12, fieldWidth, "That folder no longer exists.", GuideEditorUi.MUTED);
+            return;
+        }
+        int count = GuideProjectStore.folderStepCount(project, folderId);
+        boolean root = folderId.equals("root");
+        ui.text(detailContent, 12, 12, fieldWidth, root ? "GUIDE ROOT" : "FOLDER", GuideEditorUi.MUTED);
+        ui.text(detailContent, 12, 36, fieldWidth, name, GuideEditorUi.TEXT);
+        ui.text(detailContent, 12, 62, fieldWidth,
+            count + (count == 1 ? " step in this folder" : " steps in this folder"), GuideEditorUi.MUTED);
+        ui.text(detailContent, 12, 88, fieldWidth,
+            "Folders only organize the editor; they do not change playback order.", GuideEditorUi.MUTED);
+        boolean expanded = GuideProjectStore.isNodeExpanded(project, folderId, "folder");
+        buildNodeActionButtons(126, fieldWidth, expanded, "Folder", !root,
+            () -> {
+                popupFolderId = folderId;
+                showPopup("folder-rename");
+                if (popupInput != null) ui.focusComponent(popupInput);
+            },
+            () -> toggleTreeNode(folderId, "folder"),
+            () -> removeFolder(folderId));
+    }
+
+    /**
+     * Rename / Expand-Collapse / Remove buttons for a folder or Group. The details container is sized to
+     * the bottom of the last button: Elementa only routes a click to a child that lies inside its
+     * parent's bounds, so a container left at its short default height makes buttons below it unclickable.
+     */
+    private void buildNodeActionButtons(int top, int fieldWidth, boolean expanded, String noun,
+                                        boolean editable, Runnable rename, Runnable toggle, Runnable remove) {
+        int height = Math.max(28, designPx(32));
+        int gap = Math.max(4, designPx(6));
+        int width = Math.min(Math.max(designPx(220), ui.buttonWidth("Collapse " + noun, 0)), fieldWidth);
+        int count = editable ? 3 : 1;
+        GuideEditorUi.StackedLayout layout = GuideEditorUi.stackedLayout(top, height, gap, count);
+        int slot = 0;
+        if (editable) ui.button(detailContent, 12, layout.ys()[slot++], width, height, "Rename " + noun, rename);
+        ui.button(detailContent, 12, layout.ys()[slot++], width, height,
+            expanded ? "Collapse" : "Expand", toggle);
+        if (editable) ui.button(detailContent, 12, layout.ys()[slot], width, height, "Remove " + noun, remove);
+        detailContent.setHeight(new PixelConstraint(Math.max(layout.bottom() + gap, designPx(180))));
     }
 
     private static String prerequisitesButtonLabel(JsonObject step) {
-        int count = step.has("prerequisites") && step.get("prerequisites").isJsonArray()
-            ? step.getAsJsonArray("prerequisites").size() : 0;
+        int count = GuidePrerequisiteSummary.count(step);
         return count == 0 ? "Add prerequisites…" : "Prerequisites (" + count + ")…";
     }
 
     private void editPrerequisites() {
         if (!hasSelection()) return;
+        editPrerequisites(selectedStep);
+    }
+
+    private void editPrerequisites(int stepIndex) {
+        if (stepIndex < 0 || stepIndex >= draft.steps().size()) return;
         persistMetadataInput();
         draft.checkpoint();
         autosaveDraft();
-        Client.MINECRAFT.setScreenAndShow(new GuidePrerequisitesScreen(this, draft.step(selectedStep)));
+        showPopup("");
+        Client.MINECRAFT.setScreenAndShow(new GuidePrerequisitesScreen(this, draft.step(stepIndex)));
+    }
+
+    private void openPrerequisitePreview(int stepIndex) {
+        if (stepIndex < 0 || stepIndex >= draft.steps().size()) return;
+        persistMetadataInput();
+        prerequisitePreviewStepIndex = stepIndex;
+        showPopup("prerequisite-preview");
     }
 
     private void toggleInstructionOverride() {
@@ -1220,9 +1639,19 @@ public final class GuideEditorScreen extends WindowScreen {
         if (!step.has("type") || GuideStepType.fromId(step.get("type").getAsString()) == null) {
             return "This step has an unknown type.";
         }
+        String typeId = step.get("type").getAsString();
         if (step.get("type").getAsString().equals("message") &&
             (!step.has("criteria") || step.get("criteria").getAsString().isBlank())) {
             return "Message steps need a non-empty match criterion.";
+        }
+        if (isEnchantOrReforgeType(typeId) && step.has("items") && step.get("items").isJsonObject()) {
+            for (Map.Entry<String, com.google.gson.JsonElement> entry :
+                step.getAsJsonObject("items").entrySet()) {
+                if (!entry.getValue().isJsonArray() || entry.getValue().getAsJsonArray().isEmpty()) {
+                    return "Add at least one " + (typeId.equals("enchant") ? "enchantment" : "reforge") +
+                        " value for every listed item.";
+                }
+            }
         }
         String instruction = project == null
             ? step.has("instruction") ? step.get("instruction").getAsString() : ""
@@ -1233,7 +1662,7 @@ public final class GuideEditorScreen extends WindowScreen {
             return "The instruction still contains TODO text.";
         }
         int itemCount = itemSummaryCount(step.get("items"));
-        if (itemCount > 0) {
+        if (itemCount > 0 && isCountItemsType(typeId)) {
             long lines = instruction.lines().filter(line -> line.contains("%n%")).count();
             if (lines != itemCount) return "The instruction has " + lines +
                 " item-count lines for " + itemCount + " configured items.";
@@ -1256,6 +1685,8 @@ public final class GuideEditorScreen extends WindowScreen {
             case "clickSlot" -> "CLICK";
             case "upgradeMinion" -> "MINION";
             case "experience" -> "XP";
+            case "enchant" -> "ENCHANT";
+            case "supercraft" -> "SUPERCRAFT";
             default -> typeId.toUpperCase(java.util.Locale.ROOT).substring(
                 0, Math.min(6, typeId.length()));
         };
@@ -1311,9 +1742,11 @@ public final class GuideEditorScreen extends WindowScreen {
     private void buildPopup() {
         int popupWidth = Math.min(360, width - 28);
         boolean addItemPopup = popupMode.equals("add-count-item") || popupMode.equals("add-list-item");
-        int popupHeight = Math.min(addItemPopup || popupMode.equals("saved-notes") ? 500 :
-            popupMode.equals("guide-menu") ? 470 : 390,
-            height - (addItemPopup ? 60 : 100));
+        boolean enhancementPopup = popupMode.equals("add-item-requirement-value");
+        int popupHeight = Math.min(addItemPopup || popupMode.equals("saved-notes") ||
+            popupMode.equals("prerequisite-preview") ? 500 :
+            popupMode.equals("guide-menu") ? 470 : enhancementPopup ? 430 : 390,
+            height - (addItemPopup || enhancementPopup ? 60 : 100));
         int x = (width - popupWidth) / 2;
         int y = (height - popupHeight) / 2;
         UIBlock overlay = ui.panel(null, 0, 0, width, height, new Color(0, 0, 0, 120));
@@ -1325,12 +1758,17 @@ public final class GuideEditorScreen extends WindowScreen {
                 popupMode.equals("new-folder") ? "NEW FOLDER" :
                 popupMode.equals("folder-rename") ? "RENAME FOLDER" :
                 popupMode.equals("folder-context") ? "FOLDER ACTIONS" :
+                popupMode.equals("edit-item-count") ? "EDIT ITEM COUNT" :
+                popupMode.equals("add-item-requirement-value") ? "ADD REQUIREMENT" :
                 popupMode.equals("add-count-item") || popupMode.equals("add-list-item") ? "ADD ITEM" :
                 popupMode.equals("step-context") ? "STEP ACTIONS" :
                 popupMode.equals("places") ? "PLACES" : popupMode.contains("library") ? "LIBRARY" :
                     popupMode.equals("saved-notes") ? "SAVED NOTES" :
+                    popupMode.equals("save-quick-action") ? "SAVE QUICK ACTION" :
+                    popupMode.equals("current-guide-conflict") ? "CURRENT GUIDE CHANGED" :
                     popupMode.equals("save-saved-note") ? "SAVE NOTE" :
                     popupMode.equals("rename-saved-note") ? "RENAME NOTE" :
+                    popupMode.equals("prerequisite-preview") ? "PREREQUISITES" :
                     popupMode.equals("quick-actions") ? "QUICK ACTIONS" : popupMode.equals("guide-menu")
                         ? "GUIDE MENU" : popupMode.equals("new-bingo") ? "NEW BINGO" : "SEARCH";
         ui.text(card, 14, 12, popupWidth - 56, title, GuideEditorUi.TEXT);
@@ -1357,6 +1795,17 @@ public final class GuideEditorScreen extends WindowScreen {
             popupInput = ui.textInput(card, 14, 56, popupWidth - 28, 32,
                 "Group name", popupInputValue == null ? groupName(popupGroupId) : popupInputValue);
             ui.button(card, 14, 100, popupWidth - 28, 30, "Save Group Name", this::saveGroupName);
+        } else if (popupMode.equals("save-quick-action")) {
+            popupInput = ui.textInput(card, 14, 56, popupWidth - 28, 32, "Quick action name",
+                popupInputValue == null ? "" : popupInputValue);
+            ui.button(card, 14, 102, popupWidth - 28, 30, "Save quick action", this::saveSelectedQuickAction);
+            if (!popupError.isBlank()) ui.text(card, 14, 142, popupWidth - 28, popupError, GuideEditorUi.DANGER);
+        } else if (popupMode.equals("current-guide-conflict")) {
+            ui.text(card, 14, 52, popupWidth - 28, "The active guide changed since this draft was saved.",
+                GuideEditorUi.WARNING);
+            ui.button(card, 14, 92, popupWidth - 28, 30, "Open saved draft", this::openPendingCurrentDraft);
+            ui.button(card, 14, 128, popupWidth - 28, 30, "Start fresh copy", this::startPendingFreshCopy);
+            ui.button(card, 14, 164, popupWidth - 28, 30, "Cancel", this::cancelCurrentGuideChoice);
         } else if (popupMode.equals("group-context")) {
             buildGroupContextPopup(card, popupWidth);
         } else if (popupMode.equals("step-theme")) {
@@ -1367,7 +1816,9 @@ public final class GuideEditorScreen extends WindowScreen {
             ui.button(card, 14, 126, popupWidth - 28, 30, groupSelectionActionLabel(), this::contextGroup);
             ui.button(card, 14, 162, popupWidth - 28, 30, doTogetherActionLabel(),
                 this::contextDoTogether);
-            ui.button(card, 14, 198, popupWidth - 28, 30, "Quick actions", () -> showPopup("quick-actions"));
+            ui.button(card, 14, 198, popupWidth - 28, 30, "Save as quick action", this::beginSaveQuickAction);
+        } else if (popupMode.equals("prerequisite-preview")) {
+            buildPrerequisitePreviewPopup(card, popupWidth, popupHeight);
         } else if (popupMode.equals("guide-menu")) {
             ui.button(card, 14, 48, popupWidth - 28, 28, "Save draft", this::save);
             ui.button(card, 14, 82, popupWidth - 28, 28, "Save as", this::saveAs);
@@ -1404,6 +1855,88 @@ public final class GuideEditorScreen extends WindowScreen {
                 popupMode.equals("folder-rename") ? "Save folder name" : "Create folder",
                 popupMode.equals("folder-rename") ? this::renameFolderFromPopup : this::createFolderFromPopup);
             if (!popupError.isBlank()) ui.text(card, 14, 142, popupWidth - 28, popupError, GuideEditorUi.DANGER);
+        } else if (popupMode.equals("edit-item-count")) {
+            ui.text(card, 14, 52, popupWidth - 28,
+                itemDisplayName(popupCountItemId), GuideEditorUi.MUTED);
+            popupCountInput = ui.textInput(card, 14, 78, popupWidth - 28, 32,
+                "Enter a whole number; commas are optional",
+                popupCountValue == null ? "1" : popupCountValue);
+            ui.button(card, 14, 122, popupWidth - 28, 30, "Set quantity", this::saveItemCountPopup);
+            if (!popupError.isBlank()) ui.text(card, 14, 164, popupWidth - 28, popupError, GuideEditorUi.DANGER);
+        } else if (popupMode.equals("add-item-requirement-value")) {
+            JsonObject step = hasSelection() ? draft.step(selectedStep) : null;
+            boolean enchant = step != null && step.get("type").getAsString().equals("enchant");
+            ui.text(card, 14, 52, popupWidth - 28,
+                itemDisplayName(popupRequirementItemId), GuideEditorUi.MUTED);
+            popupInput = ui.textInput(card, 14, 78, popupWidth - 28, 32,
+                enchant ? "Search NEU enchants or enter a custom value" :
+                    "Search NEU reforges or enter a custom value",
+                popupInputValue == null ? "" : popupInputValue);
+            int buttonY = popupHeight - 48;
+            int listY = 120;
+            int listHeight = Math.max(50, buttonY - listY - 8);
+            if (enhancementCatalogLoading) {
+                ui.text(card, 18, listY + 8, popupWidth - 36, "Loading NEU lookup data...",
+                    GuideEditorUi.MUTED);
+            } else if (!enhancementCatalogError.isBlank()) {
+                ui.text(card, 18, listY + 8, popupWidth - 36, enhancementCatalogError,
+                    GuideEditorUi.DANGER);
+            } else if (enhancementCatalog != null) {
+                if (!enhancementCatalog.warning().isBlank()) {
+                    ui.text(card, 18, listY - 18, popupWidth - 36, enhancementCatalog.warning(),
+                        GuideEditorUi.WARNING);
+                }
+                ItemCatalogStore.Item item = itemForRequirementPopup();
+                List<GuideEnhancementCatalogStore.LookupOption> options = matchingEnhancementOptions();
+                if (item != null && (popupInputValue == null || popupInputValue.isBlank())) {
+                    if (enchant) {
+                        options = GuideEnhancementCatalogStore.recommendedEnchantOptions(
+                            enhancementCatalog, item).stream()
+                            .map(option -> new GuideEnhancementCatalogStore.LookupOption(
+                                "Guide pick: " + option.label(), option.value()))
+                            .toList();
+                    } else {
+                        List<GuideEnhancementCatalogStore.LookupOption> recommendations =
+                            GuideEnhancementCatalogStore.recommendedReforgeOptions(enhancementCatalog, item);
+                        if (!recommendations.isEmpty()) {
+                            List<GuideEnhancementCatalogStore.LookupOption> ordered = new ArrayList<>();
+                            Set<String> recommendedValues = new LinkedHashSet<>();
+                            for (GuideEnhancementCatalogStore.LookupOption option : recommendations) {
+                                recommendedValues.add(option.value().toLowerCase(java.util.Locale.ROOT));
+                                ordered.add(new GuideEnhancementCatalogStore.LookupOption(
+                                    "Guide pick: " + option.label(), option.value()));
+                            }
+                            for (GuideEnhancementCatalogStore.LookupOption option : options) {
+                                if (!recommendedValues.contains(option.value().toLowerCase(java.util.Locale.ROOT))) {
+                                    ordered.add(option);
+                                }
+                            }
+                            options = ordered;
+                        }
+                    }
+                }
+                if (options.isEmpty()) {
+                    ui.text(card, 18, listY + 8, popupWidth - 36,
+                        enhancementEmptyMessage(item, enchant), GuideEditorUi.MUTED);
+                } else {
+                    ScrollComponent optionScroll = ui.scroll(card, 10, listY, popupWidth - 20, listHeight);
+                    UIContainer optionContent = new UIContainer();
+                    optionContent.setX(new PixelConstraint(0));
+                    optionContent.setY(new PixelConstraint(0));
+                    optionContent.setWidth(new PixelConstraint(popupWidth - 34));
+                    optionContent.setHeight(new PixelConstraint(options.size() * 32));
+                    optionScroll.addChild(optionContent);
+                    for (int i = 0; i < options.size(); i++) {
+                        GuideEnhancementCatalogStore.LookupOption option = options.get(i);
+                        ui.button(optionContent, 2, i * 32, popupWidth - 42, 29, option.label(),
+                            () -> saveItemRequirementValue(option.value()));
+                    }
+                }
+            }
+            ui.button(card, 14, buttonY, popupWidth - 28, 30,
+                enchant ? "Add typed enchantment" : "Add typed reforge", this::saveItemRequirementValue);
+            if (!popupError.isBlank()) ui.text(card, 14, popupHeight - 16, popupWidth - 28,
+                popupError, GuideEditorUi.DANGER);
         } else if (popupMode.equals("folder-context")) {
             buildFolderContextPopup(card, popupWidth);
         } else if (popupMode.equals("add-count-item") || popupMode.equals("add-list-item")) {
@@ -1491,6 +2024,58 @@ public final class GuideEditorScreen extends WindowScreen {
         }
         overlay.onMouseClickConsumer(event -> showPopup(""));
         overlay.setColor(new Color(0, 0, 0, 115));
+    }
+
+    private void buildPrerequisitePreviewPopup(UIBlock card, int popupWidth, int popupHeight) {
+        int stepIndex = prerequisitePreviewStepIndex;
+        if (stepIndex < 0 || stepIndex >= draft.steps().size()) {
+            ui.text(card, 14, 52, popupWidth - 28, "This step is no longer available.",
+                GuideEditorUi.MUTED);
+            return;
+        }
+
+        JsonObject step = draft.step(stepIndex);
+        ui.text(card, 14, 48, popupWidth - 28,
+            (stepIndex + 1) + ". " + stepTitle(stepIndex), GuideEditorUi.MUTED);
+        ui.text(card, 14, 66, popupWidth - 28,
+            "Required before this step; these are not playback rows.", GuideEditorUi.MUTED);
+
+        JsonArray prerequisites = step.has("prerequisites") && step.get("prerequisites").isJsonArray()
+            ? step.getAsJsonArray("prerequisites") : new JsonArray();
+        int listY = 92;
+        int buttonY = popupHeight - 48;
+        int listHeight = Math.max(40, buttonY - listY - 8);
+        if (prerequisites.isEmpty()) {
+            ui.text(card, 18, listY + 8, popupWidth - 36,
+                "No prerequisite steps have been added.", GuideEditorUi.MUTED);
+        } else {
+            int rowHeight = 58;
+            ScrollComponent scroll = ui.scroll(card, 10, listY, popupWidth - 20, listHeight);
+            UIContainer content = new UIContainer();
+            content.setX(new PixelConstraint(0));
+            content.setY(new PixelConstraint(0));
+            content.setWidth(new PixelConstraint(popupWidth - 34));
+            content.setHeight(new PixelConstraint(prerequisites.size() * rowHeight));
+            scroll.addChild(content);
+            for (int i = 0; i < prerequisites.size(); i++) {
+                JsonElement element = prerequisites.get(i);
+                UIBlock row = ui.panel(content, 2, i * rowHeight, popupWidth - 40,
+                    rowHeight - 4, GuideEditorUi.BUTTON);
+                if (!element.isJsonObject()) {
+                    ui.text(row, 8, 0, popupWidth - 58,
+                        (i + 1) + ". Unsupported prerequisite data", GuideEditorUi.WARNING);
+                    continue;
+                }
+                JsonObject prerequisite = element.getAsJsonObject();
+                ui.text(row, 8, 2, popupWidth - 58,
+                    (i + 1) + ". " + GuidePrerequisiteSummary.typeLabel(prerequisite), GuideEditorUi.TEXT);
+                String description = GuidePrerequisiteSummary.description(prerequisite);
+                ui.text(row, 8, 24, popupWidth - 58,
+                    ui.fitText(description, popupWidth - 58), GuideEditorUi.MUTED);
+            }
+        }
+        ui.button(card, 14, buttonY, popupWidth - 28, 30, "Edit prerequisites",
+            () -> editPrerequisites(stepIndex));
     }
 
     private void buildPlacePopup(UIBlock card, int popupWidth, int popupHeight) {
@@ -1732,7 +2317,7 @@ public final class GuideEditorScreen extends WindowScreen {
                 ? "Expand Group" : "Collapse Group",
             () -> {
                 showPopup("");
-                toggleGroupCollapsed(groupId);
+                toggleTreeNode(groupId, "group");
             });
         ui.button(card, 14, 150, popupWidth - 28, 30, "Remove Group", () -> {
             showPopup("");
@@ -1813,13 +2398,21 @@ public final class GuideEditorScreen extends WindowScreen {
     }
 
     private void removeFolderFromPopup() {
+        showPopup("");
+        removeFolder(popupFolderId);
+    }
+
+    private void removeFolder(String folderId) {
         if (project == null) return;
         try {
             draft.checkpoint();
-            GuideProjectStore.deleteFolder(project, popupFolderId);
+            GuideProjectStore.deleteFolder(project, folderId);
+            if (folderId.equals(selectedFolderId)) selectedFolderId = "";
             autosaveDraft();
             setStatus("Folder removed; its contents were kept.", false);
-            showPopup("");
+            setTreeActionFeedback("Folder removed; its contents were kept.", false);
+            refreshTree();
+            refreshDetails();
         } catch (IllegalArgumentException exception) {
             setStatus(exception.getMessage() == null ? "Could not remove the folder." : exception.getMessage(), true);
         }
@@ -2010,22 +2603,33 @@ public final class GuideEditorScreen extends WindowScreen {
     private void selectTreeStep(int index) {
         setTreeActionFeedback("", false);
         selectedGroupIds.clear();
-        if (Client.MINECRAFT.hasShiftDown() && selectionAnchor >= 0) {
-            int anchor = selectionAnchor;
-            selectRange(Math.min(anchor, index), Math.max(anchor, index));
-            selectionAnchor = anchor;
-        } else if (Client.MINECRAFT.hasControlDown()) {
-            if (!selectedSteps.add(index)) selectedSteps.remove(index);
-            selectedStep = selectedSteps.contains(index) ? index :
-                selectedSteps.stream().mapToInt(Integer::intValue).max().orElse(-1);
-        } else {
-            selectOnly(index);
-        }
+        selectedFolderId = "";
+        StepSelection.Mode mode = Client.MINECRAFT.hasShiftDown() ? StepSelection.Mode.RANGE
+            : Client.MINECRAFT.hasControlDown() ? StepSelection.Mode.TOGGLE : StepSelection.Mode.SINGLE;
+        StepSelection.State next = StepSelection.click(selectedSteps, selectedStep, selectionAnchor,
+            index, mode, draft.steps().size());
+        if (next.primary() != selectedStep) metadataEditStepId = "";
+        selectedSteps.clear();
+        selectedSteps.addAll(next.selected());
+        selectedStep = next.primary();
+        selectionAnchor = next.anchor();
+        refreshTree();
+        refreshDetails();
+    }
+
+    private void selectTreeFolder(String folderId) {
+        setTreeActionFeedback("", false);
+        selectedSteps.clear();
+        selectedStep = -1;
+        selectedGroupIds.clear();
+        metadataEditStepId = "";
+        selectedFolderId = folderId;
         refreshTree();
         refreshDetails();
     }
 
     private void selectTreeGroup(String groupId, boolean multiSelect) {
+        selectedFolderId = "";
         selectedSteps.clear();
         selectedStep = -1;
         if (multiSelect) {
@@ -2038,24 +2642,24 @@ public final class GuideEditorScreen extends WindowScreen {
         refreshDetails();
     }
 
-    private void toggleGroupCollapsed(String groupId) {
+    /**
+     * The one expand/collapse path. The tree arrow, the Step Details button and the right-click menu
+     * all call this, so they cannot drift apart: it flips the state, saves, and rebuilds both the tree
+     * rows and the details panel (whose button label depends on the new state).
+     */
+    private void toggleTreeNode(String id, String type) {
         if (project == null) return;
         try {
-            GuideProjectStore.toggleStepGroupCollapsed(project, draft, groupId);
+            boolean expanded = GuideProjectStore.toggleNode(project, draft, id, type);
             autosaveDraft();
+            setTreeActionFeedback((type.equals("group") ? "Group " : "Folder ")
+                + (expanded ? "expanded." : "collapsed."), false);
             refreshTree();
             refreshDetails();
         } catch (IllegalArgumentException exception) {
-            setStatus(exception.getMessage() == null ? "Could not collapse the Group." : exception.getMessage(), true);
+            setStatus(exception.getMessage() == null ? "Could not expand or collapse this item."
+                : exception.getMessage(), true);
         }
-    }
-
-    private void toggleFolder(String folderId) {
-        if (project == null) return;
-        draft.checkpoint();
-        GuideProjectStore.toggleFolder(project, folderId);
-        autosaveDraft();
-        refreshTree();
     }
 
     private void toggleStructuralGroup() {
@@ -2207,7 +2811,8 @@ public final class GuideEditorScreen extends WindowScreen {
         themeInputs.clear();
         if (editorInitialized) {
             buildUi();
-            if ((popupMode.equals("group-name") || popupMode.equals("saved-notes") ||
+            if ((popupMode.equals("group-name") || popupMode.equals("save-quick-action") ||
+                popupMode.equals("saved-notes") ||
                 popupMode.equals("save-saved-note") || popupMode.equals("rename-saved-note")) &&
                 popupInput != null) ui.focusComponent(popupInput);
         }
@@ -2225,6 +2830,48 @@ public final class GuideEditorScreen extends WindowScreen {
 
     private void openQuickActions() {
         showPopup("quick-actions");
+    }
+
+    /** Called when the "Save as quick action" button is clicked in the tree chrome or multi-selection details. */
+    private void beginSaveQuickAction() {
+        if (project == null) {
+            setTreeActionFeedback("No guide project loaded.", true);
+            return;
+        }
+        if (selectedSteps.isEmpty()) {
+            setTreeActionFeedback("Select steps first.", true);
+            return;
+        }
+        showPopup("save-quick-action");
+        if (popupInput != null) ui.focusComponent(popupInput);
+    }
+
+    private void saveSelectedQuickAction() {
+        String name = popupInput == null ? "" : popupInput.getText().trim();
+        if (name.isBlank()) {
+            popupError = "Enter a quick action name.";
+            showPopup("save-quick-action");
+            return;
+        }
+        try {
+            String fileName = QuickActionStore.fileName(name);
+            List<JsonObject> steps = new ArrayList<>();
+            for (int index : selectedSteps.stream().sorted().toList()) {
+                if (index < 0 || index >= draft.steps().size()) {
+                    throw new IllegalStateException("A selected step no longer exists.");
+                }
+                steps.add(draft.step(index));
+            }
+            JsonObject action = QuickActionStore.create(name, steps);
+            QuickActionStore.saveNew(QuickActionStore.DIRECTORY, fileName, action);
+            popupError = "";
+            popupInputValue = "";
+            showPopup("");
+            setTreeActionFeedback("Quick action saved.", false);
+        } catch (IOException | RuntimeException exception) {
+            popupError = exception.getMessage() == null ? "Could not save this quick action." : exception.getMessage();
+            showPopup("save-quick-action");
+        }
     }
 
     private void openFolders() {
@@ -2351,18 +2998,113 @@ public final class GuideEditorScreen extends WindowScreen {
             return;
         }
         try {
-            draft = GuideDraft.parse(content);
-            draft.root().getAsJsonObject("data").addProperty("stepIndex", 0);
-            fileName = null;
-            project = GuideProjectStore.create(draft);
-            draft.attachProject(project);
-            projectError = "";
-            selectOnly(draft.steps().size() > 0 ? 0 : -1);
-            setStatus("Opened a separate draft. The active guide is unchanged.", false);
-            rebuild();
-        } catch (RuntimeException exception) {
-            setStatus("The active guide could not be opened as an editor draft.", true);
+            GuideDraft activeDraft = GuideDraft.parse(content);
+            activeDraft.root().getAsJsonObject("data").addProperty("stepIndex", 0);
+            String activeHash = GuideProjectStore.activeGuideHash(activeDraft);
+            GuideDraftStore.ActiveGuideMatch match = GuideDraftStore.findActiveGuideMatch(
+                GuideDraftStore.DRAFT_DIRECTORY, GuideProjectStore.DIRECTORY, activeDraft).orElse(null);
+            if (match == null) {
+                setStatus("No saved draft matches this guide. Use Start fresh copy to create one.", true);
+                return;
+            }
+            if (match.changed()) {
+                pendingFreshGuideDraft = activeDraft;
+                pendingCurrentDraft = match.draft();
+                pendingCurrentProject = match.project();
+                pendingCurrentDraftPath = match.path();
+                pendingCurrentGuideHash = activeHash;
+                showPopup("current-guide-conflict");
+                return;
+            }
+            openCurrentDraft(match.path(), match.draft(), match.project(), activeHash);
+        } catch (IOException | RuntimeException exception) {
+            setStatus("Could not find a matching saved draft: " +
+                (exception.getMessage() == null ? "unknown error" : exception.getMessage()), true);
         }
+    }
+
+    private void startFreshCopy() {
+        String content = FileLib.read(GuideSaver.ACTIVE_SAVE_PATH, null);
+        if (content == null) {
+            setStatus("There is no saved active guide to copy.", true);
+            return;
+        }
+        try {
+            GuideDraft fresh = GuideDraft.parse(content);
+            fresh.root().getAsJsonObject("data").addProperty("stepIndex", 0);
+            startFreshCopy(fresh, GuideProjectStore.activeGuideHash(fresh));
+        } catch (RuntimeException exception) {
+            setStatus("The active guide could not be copied: " +
+                (exception.getMessage() == null ? "unknown error" : exception.getMessage()), true);
+        }
+    }
+
+    private void startPendingFreshCopy() {
+        if (pendingFreshGuideDraft == null || pendingCurrentGuideHash == null) {
+            clearPendingCurrentGuide();
+            showPopup("");
+            setStatus("The active guide copy is no longer available.", true);
+            return;
+        }
+        GuideDraft fresh = pendingFreshGuideDraft;
+        String activeHash = pendingCurrentGuideHash;
+        clearPendingCurrentGuide();
+        startFreshCopy(fresh, activeHash);
+    }
+
+    private void startFreshCopy(GuideDraft fresh, String activeHash) {
+        draft = fresh;
+        fileName = null;
+        popupMode = "";
+        project = GuideProjectStore.create(draft);
+        GuideProjectStore.setActiveGuideHash(project, activeHash);
+        draft.attachProject(project);
+        projectError = "";
+        selectOnly(draft.steps().isEmpty() ? -1 : 0);
+        setStatus("Fresh copy created; the active guide is unchanged.", false);
+        rebuild();
+    }
+
+    private void openPendingCurrentDraft() {
+        if (pendingCurrentDraftPath == null || pendingCurrentDraft == null ||
+            pendingCurrentProject == null || pendingCurrentGuideHash == null) {
+            clearPendingCurrentGuide();
+            showPopup("");
+            setStatus("The matching saved draft is no longer available.", true);
+            return;
+        }
+        Path path = pendingCurrentDraftPath;
+        GuideDraft savedDraft = pendingCurrentDraft;
+        JsonObject savedProject = pendingCurrentProject;
+        String activeHash = pendingCurrentGuideHash;
+        clearPendingCurrentGuide();
+        openCurrentDraft(path, savedDraft, savedProject, activeHash);
+    }
+
+    private void cancelCurrentGuideChoice() {
+        clearPendingCurrentGuide();
+        showPopup("");
+    }
+
+    private void clearPendingCurrentGuide() {
+        pendingFreshGuideDraft = null;
+        pendingCurrentDraft = null;
+        pendingCurrentProject = null;
+        pendingCurrentDraftPath = null;
+        pendingCurrentGuideHash = null;
+    }
+
+    private void openCurrentDraft(Path path, GuideDraft savedDraft, JsonObject savedProject, String activeHash) {
+        draft = savedDraft;
+        fileName = path.getFileName().toString();
+        popupMode = "";
+        project = savedProject;
+        GuideProjectStore.setActiveGuideHash(project, activeHash);
+        draft.attachProject(project);
+        projectError = "";
+        selectOnly(draft.steps().isEmpty() ? -1 : 0);
+        setStatus("Opened saved draft " + fileName + ".", false);
+        rebuild();
     }
 
     private void importClipboard() {
@@ -2489,7 +3231,10 @@ public final class GuideEditorScreen extends WindowScreen {
     }
 
     private void duplicateStep() {
-        if (!hasSelection()) return;
+        if (!hasSelection()) {
+            setTreeActionFeedback("Select steps first.", true);
+            return;
+        }
         List<String> sourceIds = selectedSteps.stream().sorted().map(draft::stepId).toList();
         JsonArray copies = copySelectedSteps();
         int newIndex = selectedStep + 1;
@@ -2776,14 +3521,9 @@ public final class GuideEditorScreen extends WindowScreen {
     private void save() {
         try {
             if (fileName == null) {
-                Path target = GuideDraftStore.resolve(safeBaseName(draft.name()));
-                if (Files.exists(target)) {
-                    setStatus("A draft with that filename already exists. Use Save As to choose another name.", true);
-                    return;
-                }
-                fileName = target.getFileName().toString();
-            }
-            GuideDraftStore.save(fileName, draft);
+                fileName = GuideDraftStore.saveNewUnique(GuideDraftStore.DRAFT_DIRECTORY,
+                    safeBaseName(draft.name()), draft).getFileName().toString();
+            } else GuideDraftStore.save(fileName, draft);
             if (project != null) {
                 try {
                     GuideProjectStore.save(fileName, project, draft);
@@ -2814,14 +3554,9 @@ public final class GuideEditorScreen extends WindowScreen {
         try {
             if (fileName == null) {
                 String base = safeBaseName(draft.name()) + "-draft";
-                String candidate = base + ".json";
-                int suffix = 1;
-                while (Files.exists(GuideDraftStore.resolve(candidate))) {
-                    candidate = base + "-" + suffix++ + ".json";
-                }
-                fileName = candidate;
-            }
-            GuideDraftStore.save(fileName, draft);
+                fileName = GuideDraftStore.saveNewUnique(GuideDraftStore.DRAFT_DIRECTORY, base, draft)
+                    .getFileName().toString();
+            } else GuideDraftStore.save(fileName, draft);
             if (project != null) GuideProjectStore.save(fileName, project, draft);
             setSaveState("Saved");
             return true;
@@ -2853,9 +3588,13 @@ public final class GuideEditorScreen extends WindowScreen {
 
     @Override
     public void onClose() {
-        if (draft != null && !saveBeforeClosing()) {
-            Client.MINECRAFT.setScreenAndShow(this);
+        // Vanilla routes Esc here when the explicit key check in onKeyPressed does not match, so this
+        // must dismiss an open popup first and otherwise actually leave the editor (after autosaving).
+        if (!popupMode.isEmpty()) {
+            showPopup("");
+            return;
         }
+        closeEditor();
     }
 
     private void saveAs() {
@@ -3016,6 +3755,11 @@ public final class GuideEditorScreen extends WindowScreen {
                     Client.MINECRAFT.setScreenAndShow(this);
                     return;
                 }
+                if (project != null) {
+                    GuideProjectStore.setActiveGuideHash(project,
+                        GuideProjectStore.activeGuideHash(GuideDraft.parse(guide)));
+                    if (fileName != null) GuideProjectStore.save(fileName, project, draft);
+                }
                 Client.MINECRAFT.setScreenAndShow(null);
             } catch (IOException | RuntimeException exception) {
                 setStatus("Could not save the previous guide or start this guide: " +
@@ -3026,7 +3770,14 @@ public final class GuideEditorScreen extends WindowScreen {
     }
 
     private void showStartFailure(String reason) {
-        startStatus = "Can't start: " + humanize(reason);
+        int invalidStep = GuideStartPlan.invalidStepIndex(reason, draft.steps().size());
+        if (invalidStep >= 0) {
+            selectOnly(invalidStep);
+            startStatus = "Can't start: step " + (invalidStep + 1) +
+                " has invalid guide data; it was selected for repair.";
+        } else {
+            startStatus = "Can't start: " + humanize(reason);
+        }
         setStatus(startStatus, true);
         rebuild();
     }
@@ -3164,7 +3915,9 @@ public final class GuideEditorScreen extends WindowScreen {
 
     @Override
     public void onKeyPressed(int keyCode, char typedChar, UKeyboard.Modifiers modifiers) {
-        boolean control = Client.MINECRAFT.hasControlDown();
+        boolean control = modifiers.isCtrl();
+        boolean shift = modifiers.isShift();
+        boolean alt = modifiers.isAlt();
         if (keyCode == InputConstants.KEY_ESCAPE) {
             if (!popupMode.isEmpty()) showPopup("");
             else closeEditor();
@@ -3205,8 +3958,34 @@ public final class GuideEditorScreen extends WindowScreen {
             addItemFromPopup();
             return;
         }
+        if (popupMode.equals("edit-item-count") &&
+            getWindow().getFocusedComponent() == popupCountInput &&
+            (keyCode == InputConstants.KEY_RETURN || typedChar == '\n' || typedChar == '\r')) {
+            saveItemCountPopup();
+            return;
+        }
+        if (popupMode.equals("add-item-requirement-value") &&
+            getWindow().getFocusedComponent() == popupInput &&
+            (keyCode == InputConstants.KEY_RETURN || typedChar == '\n' || typedChar == '\r')) {
+            List<GuideEnhancementCatalogStore.LookupOption> options = matchingEnhancementOptions();
+            if (!options.isEmpty()) saveItemRequirementValue(options.get(0).value());
+            else saveItemRequirementValue();
+            return;
+        }
+        if (popupMode.equals("add-item-requirement-value") &&
+            getWindow().getFocusedComponent() == popupInput) {
+            String oldQuery = popupInput.getText();
+            super.onKeyPressed(keyCode, typedChar, modifiers);
+            if (!java.util.Objects.equals(oldQuery, popupInput.getText())) {
+                popupInputValue = popupInput.getText();
+                popupError = "";
+                showPopup(popupMode);
+                if (popupInput != null) ui.focusComponent(popupInput);
+            }
+            return;
+        }
         if (keyCode == InputConstants.KEY_TAB) {
-            ui.focusNext(Client.MINECRAFT.hasShiftDown());
+            ui.focusNext(shift);
             return;
         }
         if (popupMode.equals("saved-notes") && getWindow().getFocusedComponent() == popupInput) {
@@ -3219,7 +3998,8 @@ public final class GuideEditorScreen extends WindowScreen {
             return;
         }
         if (addItemPopup && (getWindow().getFocusedComponent() == popupInput ||
-            getWindow().getFocusedComponent() == popupCountInput)) {
+            getWindow().getFocusedComponent() == popupCountInput) ||
+            popupMode.equals("edit-item-count") && getWindow().getFocusedComponent() == popupCountInput) {
             String oldPopupQuery = popupInput == null ? null : popupInput.getText();
             super.onKeyPressed(keyCode, typedChar, modifiers);
             if (popupInput != null && !java.util.Objects.equals(oldPopupQuery, popupInput.getText())) {
@@ -3238,7 +4018,9 @@ public final class GuideEditorScreen extends WindowScreen {
         }
         boolean globalEditorShortcut = control && (keyCode == InputConstants.KEY_K ||
             keyCode == InputConstants.KEY_Z || keyCode == InputConstants.KEY_Y ||
-            keyCode == InputConstants.KEY_D || keyCode == InputConstants.KEY_G);
+            keyCode == InputConstants.KEY_D || keyCode == InputConstants.KEY_G ||
+            keyCode == InputConstants.KEY_F || keyCode == InputConstants.KEY_S ||
+            keyCode == InputConstants.KEY_I);
         if (metadataInputFocused && !globalEditorShortcut) {
             String oldTitle = titleInput == null ? null : titleInput.getText();
             String oldNote = noteInput == null ? null : noteInput.getText();
@@ -3253,21 +4035,24 @@ public final class GuideEditorScreen extends WindowScreen {
             }
             return;
         }
-        if (control && Client.MINECRAFT.hasShiftDown() && keyCode == InputConstants.KEY_F) {
+        if (control && shift && keyCode == InputConstants.KEY_F) {
             openFolders();
             return;
         }
-        if (control && Client.MINECRAFT.hasShiftDown() && keyCode == InputConstants.KEY_I) {
+        if (control && shift && keyCode == InputConstants.KEY_I) {
             openQuickActions();
             return;
         }
-        if (control && (keyCode == InputConstants.KEY_F || keyCode == InputConstants.KEY_K)) {
-            showPopup("search");
-            if (searchInput != null) searchInput.grabWindowFocus();
+        if (control && keyCode == InputConstants.KEY_K) {
+            showPopup("step-types");
+            return;
+        }
+        if (control && keyCode == InputConstants.KEY_F) {
+            if (searchInput != null) ui.focusComponent(searchInput);
             return;
         }
         if (control && keyCode == InputConstants.KEY_Z) {
-            if (Client.MINECRAFT.hasShiftDown()) redo();
+            if (shift) redo();
             else undo();
             return;
         }
@@ -3300,11 +4085,11 @@ public final class GuideEditorScreen extends WindowScreen {
             toggleDoTogether();
             return;
         }
-        if (Client.MINECRAFT.hasAltDown() && keyCode == InputConstants.KEY_UP) {
+        if (alt && keyCode == InputConstants.KEY_UP) {
             moveStep(-1);
             return;
         }
-        if (Client.MINECRAFT.hasAltDown() && keyCode == InputConstants.KEY_DOWN) {
+        if (alt && keyCode == InputConstants.KEY_DOWN) {
             moveStep(1);
             return;
         }
@@ -3315,6 +4100,51 @@ public final class GuideEditorScreen extends WindowScreen {
         String oldQuery = searchInput == null ? null : searchInput.getText();
         super.onKeyPressed(keyCode, typedChar, modifiers);
         if (searchInput != null && !java.util.Objects.equals(oldQuery, searchInput.getText())) onSearchChanged();
+    }
+
+    public boolean handleKeybinding(int keyCode, int modifierFlags) {
+        if (!popupMode.isEmpty()) return false;
+        boolean control = (modifierFlags & InputConstants.MOD_CONTROL) != 0;
+        GuideEditorShortcuts.Action shortcut = GuideEditorShortcuts.actionFor(keyCode, modifierFlags);
+        boolean metadataInputFocused = getWindow().getFocusedComponent() == titleInput ||
+            getWindow().getFocusedComponent() == noteInput ||
+            getWindow().getFocusedComponent() == criteriaInput ||
+            getWindow().getFocusedComponent() == navToInput;
+
+        if (metadataInputFocused && shortcut == GuideEditorShortcuts.Action.SAVE) {
+            save();
+            return true;
+        }
+        boolean globalEditorShortcut = control && (keyCode == InputConstants.KEY_K ||
+            keyCode == InputConstants.KEY_Z || keyCode == InputConstants.KEY_Y ||
+            keyCode == InputConstants.KEY_D || keyCode == InputConstants.KEY_G ||
+            keyCode == InputConstants.KEY_F || keyCode == InputConstants.KEY_S ||
+            keyCode == InputConstants.KEY_I);
+        if (metadataInputFocused && !globalEditorShortcut) return false;
+        if (shortcut == null) return false;
+        switch (shortcut) {
+            case OPEN_FOLDERS -> openFolders();
+            case OPEN_QUICK_ACTIONS -> openQuickActions();
+            case ADD_STEP -> showPopup("step-types");
+            case FOCUS_SEARCH -> {
+                if (searchInput != null) ui.focusComponent(searchInput);
+            }
+            case UNDO -> undo();
+            case REDO -> redo();
+            case SAVE -> save();
+            case DUPLICATE -> duplicateStep();
+            case COPY -> copyToClipboard();
+            case PASTE -> pasteFromClipboard();
+            case SELECT_ALL -> {
+                selectRange(0, draft.steps().size() - 1);
+                rebuild();
+            }
+            case DO_TOGETHER -> toggleDoTogether();
+            case MOVE_UP -> moveStep(-1);
+            case MOVE_DOWN -> moveStep(1);
+            case DELETE -> removeStep();
+        }
+        return true;
     }
 
     private void persistMetadataInput() {
@@ -3354,11 +4184,8 @@ public final class GuideEditorScreen extends WindowScreen {
         treeActionMessage = text == null ? "" : text;
         treeActionError = isError;
         if (treeActionStatus != null) {
-            treeActionStatus.setText(treeActionMessage.isBlank()
-                ? draft.steps().size() + " steps"
-                : shorten(treeActionMessage, Math.max(10, treePanelWidth / 6)));
-            treeActionStatus.setColor(treeActionMessage.isBlank() ? GuideEditorUi.MUTED :
-                treeActionError ? GuideEditorUi.DANGER : GuideEditorUi.GOOD);
+            treeActionStatus.setText(treeStatusText());
+            treeActionStatus.setColor(treeStatusColor());
         }
     }
 

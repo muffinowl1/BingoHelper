@@ -7,10 +7,13 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -46,9 +49,40 @@ public final class GuideProjectStore {
         return project;
     }
 
+    /** Sidecar-only field: fingerprint of the active guide this draft was copied from or applied as. */
+    public static final String ACTIVE_GUIDE_HASH = "activeGuideHash";
+
+    public static String activeGuideHash(JsonObject project) {
+        if (project == null || !project.has(ACTIVE_GUIDE_HASH) || !project.get(ACTIVE_GUIDE_HASH).isJsonPrimitive()) {
+            return null;
+        }
+        return project.get(ACTIVE_GUIDE_HASH).getAsString();
+    }
+
+    public static String activeGuideHash(GuideDraft draft) {
+        JsonObject normalized = draft.root().deepCopy();
+        normalized.getAsJsonObject("data").addProperty("stepIndex", 0);
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                .digest(normalized.toString().getBytes(StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is unavailable.", exception);
+        }
+    }
+
+    public static void setActiveGuideHash(JsonObject project, String hash) {
+        if (hash == null) project.remove(ACTIVE_GUIDE_HASH);
+        else project.addProperty(ACTIVE_GUIDE_HASH, hash);
+    }
+
     public static JsonObject load(String fileName, GuideDraft draft) throws IOException {
+        return load(DIRECTORY, fileName, draft);
+    }
+
+    public static JsonObject load(Path directory, String fileName, GuideDraft draft) throws IOException {
         if (fileName == null) return create(draft);
-        Path file = resolve(fileName);
+        Path file = resolve(directory, fileName);
         if (!Files.exists(file)) return create(draft);
         return parseProject(Files.readString(file), draft);
     }
@@ -110,11 +144,16 @@ public final class GuideProjectStore {
     }
 
     public static void save(String fileName, JsonObject project, GuideDraft draft) throws IOException {
+        save(DIRECTORY, fileName, project, draft);
+    }
+
+    public static void save(Path directory, String fileName, JsonObject project, GuideDraft draft)
+        throws IOException {
         if (fileName == null) return;
         reconcile(project, draft);
-        Path target = resolve(fileName);
-        Files.createDirectories(DIRECTORY);
-        Path temporary = Files.createTempFile(DIRECTORY, ".project-", ".tmp");
+        Path target = resolve(directory, fileName);
+        Files.createDirectories(directory);
+        Path temporary = Files.createTempFile(directory, ".project-", ".tmp");
         try {
             Files.writeString(temporary, GSON.toJson(project));
             try {
@@ -978,14 +1017,52 @@ public final class GuideProjectStore {
         }
     }
 
-    public static void createFolder(JsonObject project, String parentId, String name) {
+    public static String createFolder(JsonObject project, String parentId, String name) {
         JsonObject parent = findFolder(project.getAsJsonObject("root"), parentId);
         if (parent == null) throw new IllegalArgumentException("Select a folder where the new folder should be created.");
         String normalizedName = name == null ? "" : name.trim();
         if (normalizedName.isEmpty()) throw new IllegalArgumentException("Enter a folder name.");
-        JsonObject created = folder(UUID.randomUUID().toString(), normalizedName);
-        parent.getAsJsonArray("children").add(created);
+        String id = UUID.randomUUID().toString();
+        parent.getAsJsonArray("children").add(folder(id, normalizedName));
         parent.addProperty("expanded", true);
+        return id;
+    }
+
+    /** Whether a folder (or "root") or an editor Group row is currently expanded. */
+    public static boolean isNodeExpanded(JsonObject project, String id, String type) {
+        if (type.equals("group")) {
+            JsonObject group = stepGroupById(project, id);
+            return !group.has("collapsed") || !group.get("collapsed").getAsBoolean();
+        }
+        if (type.equals("folder")) {
+            JsonObject folder = findFolder(project.getAsJsonObject("root"), id);
+            if (folder == null) throw new IllegalArgumentException("The selected folder no longer exists.");
+            return !folder.has("expanded") || folder.get("expanded").getAsBoolean();
+        }
+        throw new IllegalArgumentException("Only folders and Groups can be expanded or collapsed.");
+    }
+
+    /**
+     * The single expand/collapse operation used by both the tree arrow and the Step Details button.
+     * Returns whether the node is expanded afterwards.
+     */
+    public static boolean toggleNode(JsonObject project, GuideDraft draft, String id, String type) {
+        isNodeExpanded(project, id, type);
+        if (type.equals("group")) {
+            toggleStepGroupCollapsed(project, draft, id);
+        } else {
+            draft.checkpoint();
+            toggleFolder(project, id);
+        }
+        return isNodeExpanded(project, id, type);
+    }
+
+    public static int folderStepCount(JsonObject project, String folderId) {
+        JsonObject folder = findFolder(project.getAsJsonObject("root"), folderId);
+        if (folder == null) return 0;
+        List<String> ids = new ArrayList<>();
+        collectStepIds(folder, ids);
+        return ids.size();
     }
 
     public static String createFolderWithSteps(JsonObject project, GuideDraft draft, String parentId,
@@ -1878,11 +1955,15 @@ public final class GuideProjectStore {
     }
 
     private static Path resolve(String fileName) {
+        return resolve(DIRECTORY, fileName);
+    }
+
+    private static Path resolve(Path projectDirectory, String fileName) {
         String base = fileName.endsWith(".json") ? fileName.substring(0, fileName.length() - 5) : fileName;
         if (!SAFE_NAME.matcher(base.toLowerCase(java.util.Locale.ROOT)).matches()) {
             throw new IllegalArgumentException("Invalid guide project filename.");
         }
-        Path directory = DIRECTORY.toAbsolutePath().normalize();
+        Path directory = projectDirectory.toAbsolutePath().normalize();
         Path result = directory.resolve(base.toLowerCase(java.util.Locale.ROOT) + ".project.json").normalize();
         if (!result.getParent().equals(directory)) throw new IllegalArgumentException("Project path is outside the project folder.");
         return result;

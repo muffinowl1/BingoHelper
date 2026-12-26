@@ -56,7 +56,9 @@ public final class ItemCatalogStore {
         for (var element : items) {
             JsonObject item = element.getAsJsonObject();
             catalog.add(new Item(item.get("id").getAsString(),
-                cleanName(item.get("name").getAsString()), lore(item)));
+                cleanName(item.get("name").getAsString()), lore(item),
+                item.has("vanillaItemId") && item.get("vanillaItemId").isJsonPrimitive()
+                    ? item.get("vanillaItemId").getAsString() : ""));
         }
         return searchItems(catalog, query);
     }
@@ -128,6 +130,7 @@ public final class ItemCatalogStore {
             JsonObject json = new JsonObject();
             json.addProperty("id", item.id());
             json.addProperty("name", item.name());
+            if (!item.vanillaItemId().isBlank()) json.addProperty("vanillaItemId", item.vanillaItemId());
             json.addProperty("source", "NEU-REPO");
             JsonArray lore = new JsonArray();
             item.lore().forEach(lore::add);
@@ -157,8 +160,9 @@ public final class ItemCatalogStore {
         if (excludedCatalogEntry(id, name)) {
             throw new IllegalArgumentException("NPC and monster records are not catalog items.");
         }
-        return new Item(id, name,
-            List.copyOf(lore));
+        String vanillaItemId = isString(item, "itemid")
+            ? item.get("itemid").getAsString().trim().toLowerCase(Locale.ROOT) : "";
+        return new Item(id, name, List.copyOf(lore), vanillaItemId);
     }
 
     private static JsonArray load() throws IOException {
@@ -363,6 +367,10 @@ public final class ItemCatalogStore {
         return List.copyOf(result);
     }
 
-    public record Item(String id, String name, List<String> lore) {}
+    public record Item(String id, String name, List<String> lore, String vanillaItemId) {
+        public Item(String id, String name, List<String> lore) {
+            this(id, name, lore, "");
+        }
+    }
     public record ImportResult(int imported, int skipped) {}
 }

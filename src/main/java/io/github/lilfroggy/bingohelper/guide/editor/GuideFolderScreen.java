@@ -9,7 +9,9 @@ import gg.essential.elementa.components.UIContainer;
 import gg.essential.elementa.constraints.PixelConstraint;
 import gg.essential.universal.UKeyboard;
 import io.github.lilfroggy.bingohelper.Client;
+import io.github.lilfroggy.bingohelper.util.Scheduler;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import net.minecraft.client.gui.screens.Screen;
 import com.mojang.blaze3d.platform.InputConstants;
 
@@ -386,43 +388,49 @@ final class GuideFolderScreen extends WindowScreen {
     }
 
     private void finishTreeDrag() {
-        if (dragging && dragSource != null && dragTarget != null) {
-            double centerY = 62 + rows.indexOf(dragTarget) * 38 + 19;
-            dropOn(dragTarget, centerY);
-        } else if (dragSource != null) {
-            selectNode(dragSource);
-        }
+        GuideProjectStore.Row source = dragSource;
+        GuideProjectStore.Row target = dragTarget;
+        boolean wasDragging = dragging;
         dragSource = null;
         dragTarget = null;
         dragging = false;
-        rebuild();
+        Scheduler.schedule(() -> {
+            if (wasDragging && source != null && target != null) {
+                double centerY = 62 + rows.indexOf(target) * 38 + 19;
+                dropOn(target, centerY);
+            } else if (source != null) {
+                selectNode(source);
+            }
+        }, 1, TimeUnit.MILLISECONDS);
     }
 
     @Override
     public void onKeyPressed(int keyCode, char typedChar, UKeyboard.Modifiers modifiers) {
+        boolean control = modifiers.isCtrl();
+        boolean shift = modifiers.isShift();
+        boolean alt = modifiers.isAlt();
         if (keyCode == InputConstants.KEY_ESCAPE) {
             close();
             return;
         }
         if (keyCode == InputConstants.KEY_TAB) {
-            ui.focusNext(Client.MINECRAFT.hasShiftDown());
+            ui.focusNext(shift);
             return;
         }
-        if (Client.MINECRAFT.hasControlDown() && keyCode == InputConstants.KEY_Z) {
-            if (Client.MINECRAFT.hasShiftDown()) redo();
+        if (control && keyCode == InputConstants.KEY_Z) {
+            if (shift) redo();
             else undo();
             return;
         }
-        if (Client.MINECRAFT.hasControlDown() && keyCode == InputConstants.KEY_Y) {
+        if (control && keyCode == InputConstants.KEY_Y) {
             redo();
             return;
         }
-        if (Client.MINECRAFT.hasControlDown() && Client.MINECRAFT.hasShiftDown() &&
-            keyCode == InputConstants.KEY_N) {
+        if (control && shift && keyCode == InputConstants.KEY_N) {
             newFolder();
             return;
         }
-        if (Client.MINECRAFT.hasControlDown() && keyCode == InputConstants.KEY_D) {
+        if (control && keyCode == InputConstants.KEY_D) {
             duplicateFolder();
             return;
         }
@@ -438,11 +446,11 @@ final class GuideFolderScreen extends WindowScreen {
             setSelectedFolderExpanded(true);
             return;
         }
-        if (Client.MINECRAFT.hasAltDown() && keyCode == InputConstants.KEY_UP) {
+        if (alt && keyCode == InputConstants.KEY_UP) {
             reorder(-1);
             return;
         }
-        if (Client.MINECRAFT.hasAltDown() && keyCode == InputConstants.KEY_DOWN) {
+        if (alt && keyCode == InputConstants.KEY_DOWN) {
             reorder(1);
             return;
         }

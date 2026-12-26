@@ -56,12 +56,22 @@ public final class QuickActionStore {
     }
 
     public static Path save(String fileName, JsonObject action) throws IOException {
+        return save(DIRECTORY, fileName, action, true);
+    }
+
+    public static Path saveNew(Path directory, String fileName, JsonObject action) throws IOException {
+        return save(directory, fileName, action, false);
+    }
+
+    private static Path save(Path directory, String fileName, JsonObject action, boolean replace)
+        throws IOException {
         parse(GSON.toJson(action));
-        Path target = resolve(fileName);
-        Files.createDirectories(DIRECTORY);
-        Path temporary = Files.createTempFile(DIRECTORY, ".action-", ".tmp");
+        Path target = resolve(directory, fileName);
+        Files.createDirectories(directory);
+        Path temporary = Files.createTempFile(directory, ".action-", ".tmp");
         try {
             Files.writeString(temporary, GSON.toJson(action));
+            if (!replace) return Files.move(temporary, target);
             try {
                 Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException ignored) {
@@ -85,6 +95,18 @@ public final class QuickActionStore {
         return action;
     }
 
+    public static JsonObject create(String name, List<JsonObject> steps) {
+        if (steps == null || steps.isEmpty()) throw new IllegalArgumentException("Select at least one step.");
+        JsonObject action = create(name);
+        JsonArray copies = new JsonArray();
+        for (JsonObject step : steps) {
+            if (step == null) throw new IllegalArgumentException("Each quick-action step must be an object.");
+            copies.add(step.deepCopy());
+        }
+        action.add("steps", copies);
+        return action;
+    }
+
     public static Set<String> placeholders(JsonArray steps) {
         Set<String> result = new LinkedHashSet<>();
         var matcher = PLACEHOLDER.matcher(steps.toString());
@@ -96,6 +118,18 @@ public final class QuickActionStore {
         JsonArray result = new JsonArray();
         for (var template : templates) result.add(resolveTemplate(template, values));
         return result;
+    }
+
+    public static JsonArray duplicateStep(JsonArray steps, int selectedIndex) {
+        if (selectedIndex < 0 || selectedIndex >= steps.size()) {
+            throw new IllegalArgumentException("Select an action step first.");
+        }
+        JsonArray duplicate = new JsonArray();
+        for (int i = 0; i < steps.size(); i++) {
+            duplicate.add(steps.get(i));
+            if (i == selectedIndex) duplicate.add(steps.get(i).deepCopy());
+        }
+        return duplicate;
     }
 
     private static com.google.gson.JsonElement resolveTemplate(
@@ -137,12 +171,18 @@ public final class QuickActionStore {
     }
 
     private static Path resolve(String fileName) {
+        return resolve(DIRECTORY, fileName);
+    }
+
+    private static Path resolve(Path directory, String fileName) {
         String base = fileName.endsWith(".json") ? fileName.substring(0, fileName.length() - 5) : fileName;
         String safe = base.toLowerCase(Locale.ROOT);
         if (!SAFE_NAME.matcher(safe).matches()) throw new IllegalArgumentException("Invalid Quick Action filename.");
-        Path directory = DIRECTORY.toAbsolutePath().normalize();
-        Path target = directory.resolve(safe + ".json").normalize();
-        if (!target.getParent().equals(directory)) throw new IllegalArgumentException("Action path is outside the action folder.");
+        Path normalizedDirectory = directory.toAbsolutePath().normalize();
+        Path target = normalizedDirectory.resolve(safe + ".json").normalize();
+        if (!target.getParent().equals(normalizedDirectory)) {
+            throw new IllegalArgumentException("Action path is outside the action folder.");
+        }
         return target;
     }
 }

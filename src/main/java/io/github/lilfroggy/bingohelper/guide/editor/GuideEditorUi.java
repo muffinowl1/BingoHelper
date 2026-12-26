@@ -7,6 +7,7 @@ import gg.essential.elementa.components.UIContainer;
 import gg.essential.elementa.components.UIText;
 import gg.essential.elementa.components.input.UITextInput;
 import gg.essential.elementa.components.input.UIMultilineTextInput;
+import gg.essential.elementa.constraints.CenterConstraint;
 import gg.essential.elementa.constraints.PixelConstraint;
 import gg.essential.elementa.UIComponent;
 import java.awt.Color;
@@ -27,6 +28,31 @@ final class GuideEditorUi {
     static final Color GOOD = new Color(0x7D, 0xDC, 0x91);
     static final Color WARNING = new Color(0xF1, 0xC2, 0x67);
     static final Color DANGER = new Color(0xEF, 0x7B, 0x7B);
+
+    /** Every selected tree row, and the extra-bright primary row whose details are shown. */
+    static final Color SELECTION = new Color(0x2E, 0x56, 0xA6);
+    static final Color SELECTION_PRIMARY = new Color(0x3F, 0x6B, 0xC9);
+    static final Color SELECTION_EDGE = new Color(0xA8, 0xC8, 0xFF);
+
+    static final int TEXT_HEIGHT = 9;
+
+    /** Vertical positions of a stack of equally sized buttons and the bottom of the whole stack. */
+    record StackedLayout(int[] ys, int bottom) {}
+
+    /**
+     * Lays out {@code count} items of {@code itemHeight} from {@code top}. The returned bottom (plus
+     * trailing gap) is what a parent container must be sized to: Elementa only delivers clicks to a
+     * child that lies inside its parent's bounds, so a parent shorter than its buttons makes them dead.
+     */
+    static StackedLayout stackedLayout(int top, int itemHeight, int gap, int count) {
+        int[] ys = new int[count];
+        int y = top;
+        for (int i = 0; i < count; i++) {
+            ys[i] = y;
+            y += itemHeight + gap;
+        }
+        return new StackedLayout(ys, count == 0 ? top : y);
+    }
 
     private final Window window;
     private final List<UIComponent> roots = new ArrayList<>();
@@ -56,23 +82,64 @@ final class GuideEditorUi {
     }
 
     UIBlock button(UIComponent parent, int x, int y, int width, int height, String label, Runnable action) {
-        UIBlock block = panel(parent, x, y, width, height, BUTTON);
-        text(block, 9, Math.max(0, (height - 18) / 2), width - 18, label, TEXT);
+        int buttonWidth = buttonWidth(label, width);
+        int buttonHeight = buttonHeight(height);
+        UIBlock block = panel(parent, x, y, buttonWidth, buttonHeight, BUTTON);
+        UIText labelText = text(block, 0, 0, buttonWidth, label, TEXT);
+        labelText.setX(new CenterConstraint());
+        labelText.setY(new CenterConstraint());
         registerButton(block, action);
         return block;
+    }
+
+    int buttonWidth(String label, int minimumWidth) {
+        return Math.max(minimumWidth, textWidth(label) + 16);
+    }
+
+    int buttonHeight(int requestedHeight) {
+        return Math.max(20, requestedHeight);
+    }
+
+    int textWidth(String value) {
+        UIText measured = new UIText(value);
+        measured.setTextScale(new PixelConstraint(1));
+        return (int) Math.ceil(measured.getTextWidth());
+    }
+
+    String fitText(String value, int maximumWidth) {
+        if (textWidth(value) <= maximumWidth) return value;
+        if (textWidth("...") > maximumWidth) return "...";
+        int low = 0;
+        int high = value.codePointCount(0, value.length());
+        while (low < high) {
+            int middle = (low + high + 1) / 2;
+            int end = value.offsetByCodePoints(0, middle);
+            if (textWidth(value.substring(0, end) + "...") <= maximumWidth) low = middle;
+            else high = middle - 1;
+        }
+        return value.substring(0, value.offsetByCodePoints(0, low)) + "...";
     }
 
     UIBlock option(UIComponent parent, int x, int y, int width, int height,
                    String label, String description, Runnable action) {
-        UIBlock block = panel(parent, x, y, width, height, BUTTON);
+        return option(parent, x, y, width, height, label, description, BUTTON, action);
+    }
+
+    UIBlock option(UIComponent parent, int x, int y, int width, int height,
+                   String label, String description, Color color, Runnable action) {
+        UIBlock block = panel(parent, x, y, width, height, color);
         text(block, 9, 5, width - 18, label, TEXT);
         text(block, 9, 24, width - 18, description, MUTED);
-        registerButton(block, action);
+        registerButton(block, color, action);
         return block;
     }
 
     private void registerButton(UIBlock block, Runnable action) {
-        buttonColors.put(block, BUTTON);
+        registerButton(block, BUTTON, action);
+    }
+
+    private void registerButton(UIBlock block, Color color, Runnable action) {
+        buttonColors.put(block, color);
         keyboardTargets.add(block);
         keyboardActions.put(block, action);
         block.onMouseClickConsumer(event -> {
@@ -85,11 +152,8 @@ final class GuideEditorUi {
         UIText text = new UIText(value);
         text.setColor(color);
         text.setTextScale(new PixelConstraint(1));
-        float naturalWidth = text.getTextWidth();
         text.setX(new PixelConstraint(x));
         text.setY(new PixelConstraint(y));
-        text.setWidth(new PixelConstraint(Math.max(1, Math.min(width, (int) Math.ceil(naturalWidth)))));
-        text.setHeight(new PixelConstraint(18));
         if (parent == null) addRoot(text);
         else parent.addChild(text);
         return text;
@@ -97,17 +161,20 @@ final class GuideEditorUi {
 
     UITextInput textInput(UIComponent parent, int x, int y, int width, int height,
                           String placeholder, String value) {
-        UIBlock background = panel(parent, x, y, width, height, INPUT);
+        UIBlock background = panel(parent, x, y, width, Math.max(20, height), INPUT);
         UITextInput input = new UITextInput(placeholder, true, TEXT, ACCENT, false, MUTED,
             Color.WHITE, ACCENT);
         input.setText(value);
         input.setX(new PixelConstraint(6));
-        input.setY(new PixelConstraint(Math.max(2, (height - 20) / 2)));
+        // Elementa draws single-line input text at the top of the component box, so the box is
+        // exactly one text line tall and centered in the background to center the text itself.
+        input.setY(new CenterConstraint());
         input.setWidth(new PixelConstraint(Math.max(20, width - 12)));
-        input.setHeight(new PixelConstraint(20));
+        input.setHeight(new PixelConstraint(TEXT_HEIGHT));
         background.addChild(input);
         keyboardTargets.add(input);
         input.onMouseClickConsumer(event -> focus(input));
+        background.onMouseClickConsumer(event -> focus(input));
         return input;
     }
 

@@ -5,8 +5,11 @@ Open the editor with `/bhedit`. Drafts are stored separately from the active gui
 progress. Use **Apply Guide** to replace the active guide. The confirmation explains that applying
 resets active progress and navigation.
 Press Escape or close the editor to save the open draft and its project metadata before exiting.
-**Edit current guide** opens the active guide as a separate draft, so the live guide keeps running
-unchanged while you edit; applying remains explicit and resets progress/navigation as confirmed.
+**Edit current guide** reopens the latest saved draft linked to the active guide, preserving its
+folders, Groups, titles, and notes. If the active guide changed since that draft was saved, choose
+whether to open the saved draft or start a fresh copy. **Start fresh copy** is a separate action and
+creates a new draft without replacing an existing one; applying remains explicit and resets
+progress/navigation as confirmed.
 
 Minecraft 26.3 and Java 25 are required. Install Hypixel Mod API 1.0.3 or newer; it is a required
 separate Fabric mod dependency.
@@ -19,13 +22,16 @@ The editor supports the runtime step types:
 `clickSlot`, `skill`, `collection`, `store`, `retrieve`, `experience`, `upgradeMinion`, `mobTypes`,
 and `supercraft`. Steps can be inserted after the selected step, edited, duplicated, deleted, and
 reordered. Existing unrecognized JSON properties are retained when a draft is opened and saved.
-The main editor has a single-row top bar and independently scrolling step-list and detail panes.
-The step list shows playback order, one-line titles, step types, problem markers, nested folders,
-editor Groups, and Do Together boundaries. Drag a step onto another step to reorder it, or onto a
-folder to organize it; dragging a folder onto a tree item repositions that folder. The detail pane
-shows the type, prerequisites, title, type-specific item controls, optional message match, note,
-walk-to target, and an in-game instruction preview. Fields not shown there remain available through
-**More step fields**.
+The main editor has a responsive top bar whose buttons wrap to another row when needed, plus
+independently scrolling step-list and detail panes.
+The step list shows playback order, one-line titles, step types, problem markers, prerequisite
+count badges, nested folders, editor Groups, and Do Together boundaries. Click a **PRE N** badge to
+preview the prerequisite steps and open their editor; prerequisite entries stay in the preview panel
+and never become playback rows. Drag a step onto another step to reorder it, or onto a folder to
+organize it; dragging a folder onto a tree item repositions that folder. The detail pane shows the
+type, prerequisites, title, type-specific item controls, optional message match, note, walk-to
+target, and an in-game instruction preview. Fields not shown there remain available through **More
+step fields**.
 Imported instructions stay unchanged until the title or note is edited. The short title is initialized
 from the first line of the imported instruction; list titles omit color codes and line breaks.
 Generated instructions use the global title/item/count/skill colors (`&5`, `&9`, `&b`, and `&6&l`)
@@ -50,23 +56,42 @@ Folder metadata is staged with the draft and persisted by **Save**. Dragging ste
 using Alt+Up/Down also updates the guide's runtime step order. In the folder view, use
 `Ctrl+Shift+N` to create a folder, `Ctrl+D` to duplicate it, `Delete` to remove it, and Left/Right
 to collapse/expand the selected folder.
-Use **Undo**/**Redo** or `Ctrl+Z`, `Ctrl+Y` (`Ctrl+Shift+Z`), `Ctrl+S`, `Ctrl+D`, and `Delete`;
-`Alt+Up/Down` moves selected steps. `Ctrl+Shift+F` opens folders, `Ctrl+Shift+I` opens Quick Actions,
-and `Ctrl+Enter` inserts the selected action. The bounded edit history is local to the open draft and
-includes folder/project metadata changes.
-Use `Ctrl+F` to search steps across their full saved data, including item IDs, commands, and advanced fields.
-Use `Ctrl+click` to toggle multiple steps, `Shift+click` to select a range, and `Ctrl+A` to select
-all. Duplicate, delete, reorder, and copy/paste operate on the selected steps.
+Use **Add step** or `Ctrl+K` to open the step chooser. Use **Undo**/**Redo** or `Ctrl+Z`, `Ctrl+Y`
+(`Ctrl+Shift+Z`), `Ctrl+S`, `Ctrl+D`, and `Delete`;
+`Alt+Up/Down` moves selected steps. `Ctrl+Shift+F` opens folders, `Ctrl+K` opens the Add Step chooser, `Ctrl+Shift+I` opens Quick Actions
+management, and `Ctrl+Enter` inserts the selected action.
+The bounded edit history is local to the open draft and includes folder/project metadata changes.
+Use `Ctrl+F` to focus the guide-step search field and search across saved data, including item IDs,
+commands, and advanced fields.
+Click a step to select it, `Shift+click` to select a range, and `Ctrl+click` to add or remove a
+step. Selected rows are highlighted and the tree reports the selection count. Duplicate, delete,
+reorder, and copy/paste operate on the selected steps.
 
-**Quick Actions:** Use **Quick Actions** in an open draft to create, edit, duplicate, delete, import,
-and export reusable ordered sequences. Each action contains ordinary BingoHelper step objects and is
-stored separately under `config/bingohelper/guides/quick-actions/`; it does not add properties to
-guide JSON. Insert an action at the selected step (or at the end when nothing is selected). Insertion
-copies every action step, preserving the existing guide and allowing the inserted copy to be edited
-independently. Text fields support `${name}` placeholders; insertion prompts for each unique value.
-Use **Save Selected as Action** to store one or more selected steps as a categorized, tagged reusable
-sequence. Use the step editor to configure action steps, including command and `navTo` fields where
-supported.
+**Quick Actions:** Use **Insert action** in the editor toolbar or press `Ctrl+Shift+I` to open the
+saved-action picker. Actions that need placeholder values open Quick Actions management; select the
+action and click **Add to Guide** after reviewing it. Use **Quick Actions** from the guide
+menu to create, edit, duplicate, delete, import, and export reusable ordered sequences. Each action
+contains ordinary BingoHelper step objects and is stored separately under
+`config/bingohelper/guides/quick-actions/`; it does not add properties to guide JSON. The selected
+action is labeled and highlighted. Insertion copies every action step, preserving the existing guide
+and allowing the inserted copy to be edited independently. Text
+fields support `${name}` placeholders; insertion prompts for each unique value. To save selected steps,
+right-click a selected row or click **Save as quick action**, enter a name, and save in the editor. This
+creates a separate action file and never replaces an existing action. Use the step editor to configure
+action steps, including command and `navTo` fields where supported.
+
+For item-count steps, click the displayed quantity to enter a large count directly; commas are optional.
+For Enchant and Reforge steps, use **Add value** beside an item to search the NEU enchant or reforge
+lookup, or enter a custom value. A blank enchant search starts with suggested levels based on the
+provided Bingo guide's existing enchant examples; compatible entries only are shown, and searching
+still reveals the full compatible catalog. For item IDs with an existing reforge example, that guide
+pick appears first, followed by the other compatible reforges. Enchant results include each listed
+level and only show enchantments supported for the selected item's NEU type. Reforge results are
+filtered by the item's inferred type and rarity when NEU provides that data. The lookup is cached
+under `config/bingohelper/guides/` and refreshed every 30 days; it loads in the background. When
+adding a new item, the editor asks for its first value before saving it, so it cannot leave a
+schema-invalid empty requirement behind. If **Start from here** finds a schema error at a specific
+step, the editor selects that step so it can be repaired.
 
 **Library:** Open **Library** from Quick Actions to save selected steps, edit item metadata, duplicate,
 delete, search, export, import, and insert reusable templates. From **Folders**, use **Save Folder to
@@ -128,8 +153,9 @@ the NEU repository archive from GitHub in the background and caches its item rec
 are included; NPC/monster records are excluded. Legacy IDs with a trailing `-number` are normalized
 to the NEU `:number` variant form, including IDs already in the saved catalog. **Choose from NEU Lore**
 offers cached lore phrases, including enchantment levels, while leaving the runtime's lore-matching
-rules unchanged. Then enter required lore text for enchant
-steps or accepted reforge names for reforge steps. The saved shape remains the runtime's
+rules unchanged. Enchant names and level limits combine NEU's `constants/enchants.json` with
+SkyHanni's `constants/Enchants.json`; reforge types and rarity limits come from NEU's
+`constants/reforges.json`. Custom values remain available. The saved shape remains the runtime's
 `items: { "SKYBLOCK_ITEM_ID": ["requirement"] }`; item display names are never used as identifiers.
 Use **Save Set** and **Apply Set** to reuse complete item-ID requirement maps across steps. Sets are
 stored separately under `config/bingohelper/guides/item-sets/`; applying merges the set by exact ID,

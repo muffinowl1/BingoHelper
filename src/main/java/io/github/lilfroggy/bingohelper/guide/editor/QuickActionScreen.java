@@ -86,13 +86,19 @@ final class QuickActionScreen extends WindowScreen {
                 String description = action.has("description") ? action.get("description").getAsString() : "";
                 String category = action.has("category") ? action.get("category").getAsString() : "General";
                 int stepCount = action.getAsJsonArray("steps").size();
+                boolean isSelected = index == selected;
                 ui.option(content, 2, row * 54, width - 50, 48,
-                    "[" + category + "] " + name + "  ·  " + stepCount + " steps",
-                    description.isBlank() ? "Select to manage this sequence." : shorten(description, Math.max(24, width / 10)),
+                    (isSelected ? "[SELECTED] " : "") + "[" + category + "] " + name + "  ·  " + stepCount + " steps",
+                    isSelected ? "Selected action. " +
+                        (description.isBlank() ? "Choose Add to Guide to insert editable copies." :
+                            shorten(description, Math.max(24, width / 10)))
+                        : description.isBlank() ? "Select to manage this sequence."
+                            : shorten(description, Math.max(24, width / 10)),
+                    isSelected ? GuideEditorUi.SELECTION_PRIMARY : GuideEditorUi.BUTTON,
                     () -> {
-                    selected = index;
-                    buildUi();
-                });
+                        selected = index;
+                        buildUi();
+                    });
             } catch (IOException | RuntimeException exception) {
                 ui.button(content, 2, row * 54, width - 50, 48,
                     actions.get(index).getFileName() + " (invalid)", () -> {
@@ -110,12 +116,13 @@ final class QuickActionScreen extends WindowScreen {
         int buttonWidth = Math.max(64, (width - 32 - 12) / columns);
         int x = (width - (buttonWidth * columns + 12)) / 2;
         int y = height - 108;
-        String[] labels = {"New", "Edit", "Duplicate", "Delete", "Export", "Import",
-            "Save Selected as Action", "Insert Selected", "Done"};
-        Runnable[] actions = {this::create, this::edit, this::duplicate, this::delete, this::export,
-            this::importAction, this::createFromSelection, this::insert, () -> Client.MINECRAFT.setScreenAndShow(editor)};
+        String[] labels = {"Add to Guide", "Edit", "Duplicate", "Delete", "Export", "Import",
+            "Save Selected as Action", "New", "Done"};
+        Runnable[] actions = {this::insert, this::edit, this::duplicate, this::delete, this::export,
+            this::importAction, this::createFromSelection, this::create,
+            () -> Client.MINECRAFT.setScreenAndShow(editor)};
         for (int i = 0; i < labels.length; i++) {
-            if ((i == 6 || i == 7) && editor == null) continue;
+            if ((i == 0 || i == 6) && editor == null) continue;
             ui.button(null, x + (i % columns) * (buttonWidth + 6), y + (i / columns) * 32,
                 buttonWidth, 28, labels[i], actions[i]);
         }
@@ -171,13 +178,15 @@ final class QuickActionScreen extends WindowScreen {
             action.addProperty("name", name);
             action.addProperty("createdAt", System.currentTimeMillis());
             String fileName = uniqueFileName(name);
-            QuickActionStore.save(fileName, action);
+            QuickActionStore.saveNew(QuickActionStore.DIRECTORY, fileName, action);
             refresh();
             selected = find(fileName);
+            search = "";
             status = "Action duplicated.";
             rebuild();
         } catch (IOException | IllegalArgumentException exception) {
             status = exception.getMessage() == null ? "Could not duplicate this action." : exception.getMessage();
+            rebuild();
         }
     }
 
@@ -288,11 +297,13 @@ final class QuickActionScreen extends WindowScreen {
 
     @Override
     public void onKeyPressed(int keyCode, char typedChar, UKeyboard.Modifiers modifiers) {
-        if (Client.MINECRAFT.hasControlDown() && keyCode == InputConstants.KEY_RETURN) {
+        boolean control = modifiers.isCtrl();
+        boolean shift = modifiers.isShift();
+        if (control && keyCode == InputConstants.KEY_RETURN) {
             insert();
             return;
         }
-        if (Client.MINECRAFT.hasControlDown() && keyCode == InputConstants.KEY_F) {
+        if (control && keyCode == InputConstants.KEY_F) {
             ui.focusComponent(searchField);
             return;
         }
@@ -301,7 +312,7 @@ final class QuickActionScreen extends WindowScreen {
             return;
         }
         if (keyCode == InputConstants.KEY_TAB) {
-            ui.focusNext(Client.MINECRAFT.hasShiftDown());
+            ui.focusNext(shift);
             return;
         }
         if (keyCode == InputConstants.KEY_RETURN || keyCode == InputConstants.KEY_NUMPADENTER) {
