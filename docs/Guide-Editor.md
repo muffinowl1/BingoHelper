@@ -8,12 +8,26 @@ resets active progress and navigation.
 Minecraft 26.3 and Java 25 are required. Install Hypixel Mod API 1.0.3 or newer; it is a required
 separate Fabric mod dependency.
 
-Create a guide, add steps from the step-type browser, select a step, and use **Edit** to configure
-its instruction and type-specific properties. The editor supports the runtime step types:
+Create a guide, add steps from the step-type browser, and edit common step properties directly in
+the detail pane. Select neighboring step rows and choose **New folder** to put them in a folder at
+their first step's tree position; with no selection, the editor asks you to select steps first.
+The editor supports the runtime step types:
 `message`, `cake`, `sell`, `buy`, `has`, `area`, `subArea`, `enchant`, `reforge`, `guiItem`,
 `clickSlot`, `skill`, `collection`, `store`, `retrieve`, `experience`, `upgradeMinion`, `mobTypes`,
 and `supercraft`. Steps can be inserted after the selected step, edited, duplicated, deleted, and
 reordered. Existing unrecognized JSON properties are retained when a draft is opened and saved.
+The main editor has a single-row top bar and independently scrolling step-list and detail panes.
+The step list shows playback order, one-line titles, step types, problem markers, nested folders,
+editor Groups, and Do Together boundaries. Drag a step onto another step to reorder it, or onto a
+folder to organize it; dragging a folder onto a tree item repositions that folder. The detail pane
+shows the type, prerequisites, title, type-specific item controls, optional message match, note,
+walk-to target, and an in-game instruction preview. Fields not shown there remain available through
+**More step fields**.
+Imported instructions stay unchanged until the title or note is edited. The short title is initialized
+from the first line of the imported instruction; list titles omit color codes and line breaks.
+Generated instructions use the global title/item/count/skill colors (`&5`, `&9`, `&b`, and `&6&l`)
+and preserve the order of item requirements. Change the global palette from **Menu → Global theme
+colors**. Draft autosave does not apply the guide; use **Apply to active guide** separately.
 Open **Folders** from Quick Actions or press `Ctrl+Shift+F` to build
 unlimited nested, collapsible folders. Create, rename, remove, duplicate, and reorder folders; move
 selected steps into a destination folder. Removing a folder keeps its contents by moving them to its
@@ -48,10 +62,11 @@ Library** to capture an entire nested folder tree, including its step data. Inse
 identities and independent editable copies; folder organization remains editor-only in the project sidecar.
 Library metadata and templates are stored under `config/bingohelper/guides/library/`.
 
-**Places:** Open **Places** from the guide menu or Quick Actions screen. The catalog supports manual
-places and cached imports from SkyHanni-REPO island graphs and `HoppityEggLocations.json`, plus
-NEU-REPO `constants/abiphone.json`.
-**Update Data** downloads current source records; later editor use can search cached entries offline.
+**Places:** Open **Places** from the guide menu or the editor's place picker. The catalog supports
+manual places and cached imports from SkyHanni-REPO island graphs and `HoppityEggLocations.json`,
+NEU-REPO `constants/abiphone.json`, and local NEU `items/*_NPC.json` records.
+**Update Data** downloads current source records and reads local NPC records; later editor use can
+search cached entries offline and filter them by island.
 SkyHanni named nodes use their `Position`, `Name`, and `Tags` fields; NEU contacts without coordinates
 remain searchable but cannot create waypoints. Imported entries are source-labelled and read-only;
 editing one saves a new manual copy, so imported updates do not overwrite custom coordinates. Applying
@@ -64,13 +79,25 @@ existing `outlineEntities` predicate rather than a name-only NPC check.
 The catalog is stored in `config/bingohelper/guides/places.json` and does not affect BingoHelper's
 runtime item, NPC, or entity detection.
 
+**Groups and Do Together are separate features.** Editor-only Groups organize a consecutive range of
+neighboring steps and other Groups by stable identity in the project sidecar. A Group appears inline
+at its first step's playback position; its steps and nested Groups stay ordered by playback as well.
+Group rows can be collapsed; Ctrl-click multiple adjacent Group rows and choose **Nest** to create a
+parent Group. Selecting neighboring steps already inside the same Group and choosing **Group**
+creates a subgroup. Removing a parent promotes its children rather than deleting them. Groups do not
+reorder steps, add guide JSON fields, or affect step completion or playback. Do Together is a distinct
+runtime-timing operation; it is not a structural Group and does not automatically include adjacent
+steps.
+
 **Do Together:** Select a contiguous range and use **Do Together** (or `Ctrl+G`). This assigns the
-runtime-supported `async.effectiveAt` to the step immediately after the selected range (or the final
-selected step when the range reaches the end of the guide), so those steps can become active together.
-They become due at that boundary; the runtime's blocking-step
+runtime-supported `async.effectiveAt` to the final selected step's current guide index, so those
+steps can become active together. They become due at that boundary; the runtime's blocking-step
 model keeps the guide from advancing while any due group member remains incomplete. The editor marks
-that boundary **DUE HERE**. Use **Ungroup** (or toggle **Do Together** again) to restore synchronous
-timing while retaining other async requirements.
+that boundary **DUE HERE**. Do Together membership and its due-here step are stored by stable step
+identity in the editor project sidecar, so inserting, moving, or deleting steps recalculates the
+exported boundary. If moving a member splits a set, remaining consecutive sets are kept and
+single-step fragments are removed. Use **Ungroup** (or toggle **Do Together** again) to remove a set
+while retaining other async requirements. Older sidecars using `asyncGroups` are migrated on load.
 
 **World waypoints:** Select a step and open **Waypoints**. **Capture Current Location** adds the
 player's current position. Use the capture-mode button and **Capture Target** for an integer block
@@ -82,10 +109,14 @@ display its dimension while capturing without adding a non-runtime JSON property
 
 **Enchant/reforge requirements:** Their step editor includes **Item requirements…**. Search the
 player's current inventory or cached NEU item index by item name or exact ID; select results (which
-store the exact SkyBlock ID), or enter an ID manually. **Import NEU Items** scans the local
-`config/notenoughupdates/repo/items/` data and caches names offline under the BingoHelper guides
-configuration. **Choose from NEU Lore** offers cached lore phrases, including enchantment levels,
-while leaving the runtime's lore-matching rules unchanged. Then enter required lore text for enchant
+store the exact SkyBlock ID), or enter an ID manually. The item browser scans the local
+`config/notenoughupdates/repo/items/` data recursively in the background and caches names offline
+under the BingoHelper guides configuration. If that local repository is missing, the editor downloads
+the NEU repository archive from GitHub in the background and caches its item records. Vanilla items
+are included; NPC/monster records are excluded. Legacy IDs with a trailing `-number` are normalized
+to the NEU `:number` variant form, including IDs already in the saved catalog. **Choose from NEU Lore**
+offers cached lore phrases, including enchantment levels, while leaving the runtime's lore-matching
+rules unchanged. Then enter required lore text for enchant
 steps or accepted reforge names for reforge steps. The saved shape remains the runtime's
 `items: { "SKYBLOCK_ITEM_ID": ["requirement"] }`; item display names are never used as identifiers.
 Use **Save Set** and **Apply Set** to reuse complete item-ID requirement maps across steps. Sets are
@@ -97,12 +128,15 @@ guide parser and step formatting. Step navigation and reset only change the temp
 they never activate steps or alter the draft. **Full Guide** displays the complete parsed sequence,
 and the selected-step view includes commands, navigation, waypoint, and highlighting configuration.
 
-**Validation:** **Validate** and **Export** show schema-blocking errors separately from advisory
-warnings. Warnings include item IDs and enchant/reforge values that cannot be checked against a
-local item catalog, navigation targets absent from the cached place catalog, suspicious coordinates,
-and exact duplicate steps. Informational notes report unused custom places and the age of cached
-external place data when available. Warnings and information do not block copying a schema-valid
-guide; export always validates the current draft first.
+**Validation:** **Validate** and **Export** show blocking errors separately from advisory warnings.
+Schema failures and item IDs absent from an available local item catalog block export; use
+**Confirm unknown IDs** only when the item catalog is out of date, or update the catalog. Confirmed
+IDs are stored in the project sidecar by stable step identity. Warnings include unverified item IDs
+when no catalog is available, enchant/reforge values that cannot be catalog-checked, item-count and
+`%n%` line mismatches, remaining `TODO` text, navigation targets absent from the cached place
+catalog, imported-place coordinate differences, suspicious coordinates, and exact duplicate steps.
+Informational notes report unused custom places and the age of cached external place data when
+available. Warnings and information do not block copying a guide that passes blocking checks.
 
 **GUI recording:** Choose **Record GUI**, open a menu, hover a slot, and press the configurable
 capture key. Recording reads the live menu title, the runtime container slot index, item ID/name/lore,
@@ -112,8 +146,11 @@ steps use the existing `guiItem` and `clickSlot` runtime types. The runtime has 
 step; the editor represents a title-only GUI Open as a `guiItem` step with no slot or item filters,
 which matches the existing title-and-container-slot listener behavior.
 
-Use **Advanced** for async effective indices and requirements, bingo ranks, entity outlines,
-highlighted-slot predicates, and nested prerequisite steps. `effectiveIn` is relative to the step;
+The step detail pane exposes **Add prerequisites…** (or the current prerequisite count) directly.
+For Message steps, edit the required **Message match** in the detail pane; it matches the beginning
+of the trimmed, unformatted chat message and remains case-sensitive. Use **Advanced** for async
+effective indices and requirements, bingo ranks, entity outlines, and highlighted-slot predicates.
+`effectiveIn` is relative to the step;
 `effectiveAt` is an absolute guide index. If a guide contains both, the runtime gives `effectiveIn`
 precedence; the editor preserves both. Async requirements are combined and include entity, Dwarven
 event, SkyBlock level, and wait time.

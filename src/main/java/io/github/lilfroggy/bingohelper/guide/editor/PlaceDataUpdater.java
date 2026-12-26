@@ -6,10 +6,15 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import io.github.lilfroggy.bingohelper.http.HttpUtils;
 import java.net.http.HttpResponse;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 
@@ -25,7 +30,22 @@ public final class PlaceDataUpdater {
     private PlaceDataUpdater() {}
 
     public static void update(Consumer<String> onStatus) {
-        UpdateRun run = new UpdateRun(onStatus, 3);
+        UpdateRun run = new UpdateRun(onStatus, 4);
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return loadLocalNeuNpcs(ItemCatalogStore.LOCAL_NEU_ITEMS);
+            } catch (IOException exception) {
+                throw new CompletionException(exception);
+            }
+        }).whenComplete((entries, error) -> Minecraft.getInstance().schedule(() -> {
+            if (error != null) run.fail("Local NEU NPCs: " + safeMessage(error));
+            else {
+                run.importAll(entries);
+                run.sourceSucceeded();
+                if (!entries.isEmpty()) run.report("Imported " + entries.size() + " local NEU NPC record(s).");
+            }
+            run.sourceFinished();
+        }));
         HttpUtils.sendAsync(NEU_CONTACTS, response -> {
             try {
                 requireSuccess(response, "NEU contacts");
@@ -82,6 +102,81 @@ public final class PlaceDataUpdater {
             run.fail("SkyHanni graph index: " + safeMessage(error));
             run.sourceFinished();
         });
+    }
+
+    static JsonArray loadLocalNeuNpcs(Path directory) throws IOException {
+        JsonArray places = new JsonArray();
+        if (!Files.isDirectory(directory)) return places;
+        try (var files = Files.list(directory)) {
+            for (Path file : files.filter(Files::isRegularFile)
+                .filter(path -> path.getFileName().toString().endsWith("_NPC.json"))
+                .sorted(Comparator.comparing(path -> path.getFileName().toString())).toList()) {
+                try {
+                    places.add(parseNeuNpc(JsonParser.parseString(Files.readString(file)).getAsJsonObject()));
+                } catch (RuntimeException exception) {
+                    throw new IOException("Invalid NEU NPC record " + file.getFileName() + ": " +
+                        safeMessage(exception), exception);
+                }
+            }
+        }
+        return places;
+    }
+
+    static JsonObject parseNeuNpc(JsonObject record) {
+        if (!isString(record, "internalname") || !isString(record, "displayname") ||
+            !isString(record, "island") || !isFiniteNumber(record.get("x")) ||
+            !isFiniteNumber(record.get("y")) || !isFiniteNumber(record.get("z"))) {
+            throw new IllegalArgumentException("NEU NPC records need an ID, display name, island, and coordinates.");
+        }
+        String display = ItemCatalogStore.cleanDisplayName(record.get("displayname").getAsString())
+            .replaceFirst("(?i)\\s*\\(NPC\\)$", "").trim();
+        String internalName = record.get("internalname").getAsString();
+        if (display.isBlank()) display = internalName;
+        JsonObject place = new JsonObject();
+        place.addProperty("id", "neu-npc:" + internalName.toLowerCase(Locale.ROOT));
+        place.addProperty("name", display);
+        place.addProperty("npc", display);
+        place.addProperty("island", record.get("island").getAsString());
+        place.addProperty("x", record.get("x").getAsDouble());
+        place.addProperty("y", record.get("y").getAsDouble());
+        place.addProperty("z", record.get("z").getAsDouble());
+        place.addProperty("source", "NEU-REPO");
+        place.addProperty("sourceId", internalName);
+        place.addProperty("updatedAt", System.currentTimeMillis());
+        String skin = string(record, "skinId", string(record, "skin", ""));
+        if (skin.isBlank() && isString(record, "nbttag")) skin = textureValue(record.get("nbttag").getAsString());
+        if (!skin.isBlank()) place.addProperty("skinId", skin);
+        JsonArray tags = new JsonArray();
+        tags.add("npc");
+        tags.add("neu");
+        place.add("tags", tags);
+        return place;
+    }
+
+    private static String textureValue(String nbt) {
+        String marker = "Value:";
+        int start = nbt.indexOf(marker);
+        if (start < 0) return "";
+        start += marker.length();
+        while (start < nbt.length() && Character.isWhitespace(nbt.charAt(start))) start++;
+        if (start < nbt.length() && nbt.charAt(start) == '\\') start++;
+        if (start < nbt.length() && nbt.charAt(start) == '"') start++;
+        int end = nbt.indexOf('"', start);
+        return end < 0 ? "" : nbt.substring(start, end);
+    }
+
+    private static boolean isString(JsonObject object, String key) {
+        return object.has(key) && object.get(key).isJsonPrimitive() &&
+            object.getAsJsonPrimitive(key).isString() && !object.get(key).getAsString().isBlank();
+    }
+
+    private static boolean isFiniteNumber(JsonElement value) {
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) return false;
+        return Double.isFinite(value.getAsDouble());
+    }
+
+    private static String string(JsonObject object, String key, String fallback) {
+        return isString(object, key) ? object.get(key).getAsString() : fallback;
     }
 
     private static void downloadGraph(List<JsonObject> graphs, int index, UpdateRun run) {
@@ -271,6 +366,7 @@ public final class PlaceDataUpdater {
     }
 
     private static String safeMessage(Throwable error) {
+        if (error instanceof CompletionException && error.getCause() != null) error = error.getCause();
         String message = error.getMessage();
         return message == null || message.isBlank() ? error.getClass().getSimpleName() : message;
     }

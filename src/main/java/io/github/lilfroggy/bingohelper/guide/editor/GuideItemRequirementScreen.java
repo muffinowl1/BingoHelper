@@ -34,6 +34,9 @@ final class GuideItemRequirementScreen extends Screen {
     private String status = "";
     private int offset;
     private boolean unreadableExisting;
+    private boolean catalogRefreshStarted;
+    private boolean catalogImportInProgress;
+    private boolean screenActive;
     private String inventoryQuery = "";
     private List<ItemCatalogStore.Item> itemCatalog = List.of();
     private List<InventoryCandidate> filteredCandidates = List.of();
@@ -71,15 +74,11 @@ final class GuideItemRequirementScreen extends Screen {
             return;
         }
         if (!requirements.isEmpty()) selectedId = requirements.keySet().iterator().next();
-        try {
-            itemCatalog = ItemCatalogStore.search("");
-        } catch (IOException exception) {
-            status = "Cached NEU item data could not be read: " + exception.getMessage();
-        }
     }
 
     @Override
     protected void init() {
+        screenActive = true;
         int listWidth = Math.max(140, Math.min(220, width / 3));
         int formX = listWidth + 32;
         int formWidth = Math.max(120, width - formX - 16);
@@ -148,8 +147,18 @@ final class GuideItemRequirementScreen extends Screen {
             .bounds(20 + firstWidth + secondWidth, bottom, thirdWidth, 20).build());
         addRenderableWidget(Button.builder(Component.literal("Done"), button -> finish())
             .bounds(width - 8 - doneWidth, bottom, doneWidth, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Import NEU Items"), button -> importNeuItems())
+        addRenderableWidget(Button.builder(Component.literal("Refresh NEU Items"), button -> importNeuItems())
             .bounds(12, height - 58, 100, 20).build());
+        if (!catalogRefreshStarted) {
+            catalogRefreshStarted = true;
+            importNeuItems();
+        }
+    }
+
+    @Override
+    public void removed() {
+        screenActive = false;
+        super.removed();
     }
 
     private void select(String id) {
@@ -194,26 +203,30 @@ final class GuideItemRequirementScreen extends Screen {
     }
 
     private void importNeuItems() {
-        status = "Importing NEU item names from the local repository…";
+        if (catalogImportInProgress) {
+            status = "NEU item catalog is already loading.";
+            return;
+        }
+        catalogImportInProgress = true;
+        status = "Loading all NEU item names in the background…";
         CompletableFuture.supplyAsync(() -> {
             try {
-                return ItemCatalogStore.importLocalNeuRepository();
+                ItemCatalogStore.ImportResult result = ItemCatalogStore.importLocalNeuRepository();
+                return new CatalogLoad(result, ItemCatalogStore.search(""));
             } catch (IOException exception) {
                 throw new CompletionException(exception);
             }
         }).whenComplete((result, error) -> Client.MINECRAFT.schedule(() -> {
+            catalogImportInProgress = false;
             if (error != null) {
                 Throwable cause = error.getCause() == null ? error : error.getCause();
                 status = cause.getMessage() == null ? "Could not import local NEU item data." : cause.getMessage();
             } else {
-                try {
-                    itemCatalog = ItemCatalogStore.search("");
-                    status = "Imported " + result.imported() + " NEU item IDs (" + result.skipped() + " skipped).";
-                } catch (IOException exception) {
-                    status = "NEU items imported, but the cache could not be read: " + exception.getMessage();
-                }
+                itemCatalog = result.items();
+                status = "Imported " + result.importResult().imported() + " NEU item IDs (" +
+                    result.importResult().skipped() + " skipped).";
             }
-            rebuild();
+            if (screenActive) rebuild();
         }));
     }
 
@@ -405,4 +418,5 @@ final class GuideItemRequirementScreen extends Screen {
     }
 
     private record InventoryCandidate(String id, String name) {}
+    private record CatalogLoad(ItemCatalogStore.ImportResult importResult, List<ItemCatalogStore.Item> items) {}
 }

@@ -1,6 +1,13 @@
 package io.github.lilfroggy.bingohelper.guide.editor;
 
 import com.google.gson.JsonObject;
+import gg.essential.elementa.ElementaVersion;
+import gg.essential.elementa.WindowScreen;
+import gg.essential.elementa.components.ScrollComponent;
+import gg.essential.elementa.components.UIContainer;
+import gg.essential.elementa.components.input.UITextInput;
+import gg.essential.elementa.constraints.PixelConstraint;
+import gg.essential.universal.UKeyboard;
 import io.github.lilfroggy.bingohelper.Client;
 import io.github.lilfroggy.bingohelper.util.ClipboardUtils;
 import java.io.IOException;
@@ -8,85 +15,94 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.network.chat.Component;
 
-final class GuideLibraryScreen extends Screen {
+final class GuideLibraryScreen extends WindowScreen {
     private final Screen parent;
     private final GuideEditorScreen editor;
     private List<Path> items = List.of();
     private List<Integer> visibleItems = List.of();
-    private EditBox searchField;
+    private final GuideEditorUi ui;
+    private UITextInput searchField;
     private String search = "";
     private int selected = -1;
     private int offset;
     private String status = "";
 
     GuideLibraryScreen(Screen parent, GuideEditorScreen editor) {
-        super(Component.literal("BingoHelper Library"));
+        super(ElementaVersion.V10, true, false);
+        ui = new GuideEditorUi(getWindow());
         this.parent = parent;
         this.editor = editor;
         refresh();
     }
 
     @Override
-    protected void init() {
-        searchField = new EditBox(font, 12, 42, Math.max(180, Math.min(380, width - 24)), 20,
-            Component.literal("Search library"));
-        searchField.setMaxLength(120);
-        searchField.setValue(search);
-        searchField.setResponder(value -> {
-            search = value;
-            offset = 0;
-            rebuild();
-        });
-        addRenderableWidget(searchField);
-        setInitialFocus(searchField);
+    public void initScreen(int screenWidth, int screenHeight) {
+        super.initScreen(screenWidth, screenHeight);
+        buildUi();
+    }
+
+    private void buildUi() {
+        ui.clear();
+        ui.panel(null, 0, 0, width, height, GuideEditorUi.BACKGROUND);
+        ui.text(null, 14, 12, width - 28, "GUIDE LIBRARY", GuideEditorUi.TEXT);
+        boolean compact = width < 500;
+        if (!compact) ui.text(null, 14, 36, width - 28,
+            "Reusable copies of steps, sequences and nested folders.", GuideEditorUi.MUTED);
+        int searchY = compact ? 40 : 64;
+        searchField = ui.textInput(null, 12, searchY, Math.max(100, Math.min(420, width - 24)), 28,
+            "Search by name, tags or guide content", search);
+        ui.focusComponent(searchField);
         visibleItems = filterItems();
-        int rowHeight = 27;
-        int visible = Math.max(1, (height - 156) / rowHeight);
-        for (int row = 0; row < visible && row + offset < visibleItems.size(); row++) {
-            int index = visibleItems.get(row + offset);
+        int listY = searchY + 36;
+        int listHeight = Math.max(60, height - listY - 170);
+        ScrollComponent scroll = ui.scroll(null, 12, listY, width - 24, listHeight);
+        UIContainer content = new UIContainer();
+        content.setX(new PixelConstraint(0));
+        content.setY(new PixelConstraint(0));
+        content.setWidth(new PixelConstraint(width - 40));
+        content.setHeight(new PixelConstraint(Math.max(1, visibleItems.size() * 52)));
+        scroll.addChild(content);
+        for (int row = 0; row < visibleItems.size(); row++) {
+            int index = visibleItems.get(row);
             try {
                 JsonObject item = GuideLibraryStore.load(items.get(index));
                 String label = "[" + item.get("category").getAsString() + "] " +
                     item.get("name").getAsString() + " · " + countSteps(item.getAsJsonObject("root")) + " steps";
-                addRenderableWidget(Button.builder(Component.literal(shorten(label, Math.max(20, (width - 28) / 6))),
-                    button -> { selected = index; rebuild(); })
-                    .bounds(12, 70 + row * rowHeight, width - 24, 22).build());
+                String description = item.has("description") ? item.get("description").getAsString() : "";
+                ui.option(content, 2, row * 52, width - 50, 46,
+                    shorten(label, Math.max(24, width / 7)),
+                    description.isBlank() ? "Select to manage or insert this template." : shorten(description, Math.max(30, width / 9)),
+                    () -> { selected = index; buildUi(); });
             } catch (IOException | RuntimeException exception) {
                 int failed = index;
-                addRenderableWidget(Button.builder(Component.literal(items.get(index).getFileName() + " (invalid)"),
-                    button -> { selected = failed; status = "This library item is invalid."; rebuild(); })
-                    .bounds(12, 70 + row * rowHeight, width - 24, 22).build());
+                ui.button(content, 2, row * 52, width - 50, 46,
+                    items.get(index).getFileName() + " (invalid)", () -> {
+                        selected = failed;
+                        status = "This library item is invalid.";
+                        buildUi();
+                    });
             }
         }
-
-        int firstRowY = height - 84;
-        int x = 12;
-        x = addButton("Save Selected", x, firstRowY, 94, this::saveSelection);
-        x = addButton("Edit", x, firstRowY, 44, this::edit);
-        x = addButton("Duplicate", x, firstRowY, 70, this::duplicate);
-        addButton("Delete", x, firstRowY, 54, this::delete);
-
-        int secondRowY = height - 58;
-        x = 12;
-        x = addButton("Insert", x, secondRowY, 54, this::insert);
-        x = addButton("Export", x, secondRowY, 50, this::export);
-        addButton("Import", x, secondRowY, 50, this::importItem);
-        addRenderableWidget(Button.builder(Component.literal("Done"), button -> close())
-            .bounds(width - 82, height - 31, 74, 20).build());
-    }
-
-    private int addButton(String label, int x, int y, int buttonWidth, Runnable action) {
-        if (x + buttonWidth <= width - 8) {
-            addRenderableWidget(Button.builder(Component.literal(label), button -> action.run())
-                .bounds(x, y, buttonWidth, 20).build());
+        if (visibleItems.isEmpty()) ui.text(null, 16, listY + 8, width - 32,
+            "No matching library templates.", GuideEditorUi.MUTED);
+        if (!status.isBlank()) ui.text(null, 12, height - 136, width - 24, status,
+            status.startsWith("Could not") ? GuideEditorUi.DANGER : GuideEditorUi.GOOD);
+        int columns = 4;
+        int buttonWidth = Math.max(60, (width - 36 - 18) / columns);
+        int buttonX = (width - (buttonWidth * columns + 18)) / 2;
+        int buttonY = height - 106;
+        String[] labels = {"Save Selected", "Edit", "Duplicate", "Delete",
+            "Insert", "Export", "Import", "Done"};
+        Runnable[] actions = {this::saveSelection, this::edit, this::duplicate, this::delete,
+            this::insert, this::export, this::importItem, this::close};
+        for (int i = 0; i < labels.length; i++) {
+            if (i == 0 && editor == null || i == 4 && editor == null) continue;
+            ui.button(null, buttonX + (i % columns) * (buttonWidth + 6),
+                buttonY + (i / columns) * 34, buttonWidth, 28, labels[i], actions[i]);
         }
-        return x + buttonWidth + 4;
     }
 
     private void saveSelection() {
@@ -260,8 +276,7 @@ final class GuideLibraryScreen extends Screen {
     }
 
     private void rebuild() {
-        clearWidgets();
-        init();
+        buildUi();
     }
 
     private void close() {
@@ -277,26 +292,36 @@ final class GuideLibraryScreen extends Screen {
     }
 
     @Override
-    public boolean mouseScrolled(double x, double y, double scrollX, double scrollY) {
-        int visible = Math.max(1, (height - 156) / 27);
-        offset = Math.max(0, Math.min(Math.max(0, visibleItems.size() - visible),
-            offset - (int) Math.signum(scrollY)));
-        rebuild();
-        return true;
-    }
-
-    @Override
     public void onClose() {
         close();
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
-        graphics.centeredText(font, "Library — independent copies of steps, sequences, and nested folders",
-            width / 2, 20, 0xFFFFFFFF);
-        graphics.text(font, "Save selected steps here; use Folders → Save to Library for complete folder trees.",
-            12, 28, 0xFFAAAAAA);
-        if (!status.isBlank()) graphics.text(font, status, 12, height - 27, 0xFFFFCC55);
+    public void onKeyPressed(int keyCode, char typedChar, UKeyboard.Modifiers modifiers) {
+        if (keyCode == InputConstants.KEY_ESCAPE) {
+            close();
+            return;
+        }
+        if (keyCode == InputConstants.KEY_TAB) {
+            ui.focusNext(Client.MINECRAFT.hasShiftDown());
+            return;
+        }
+        if (Client.MINECRAFT.hasControlDown() && keyCode == InputConstants.KEY_F) {
+            ui.focusComponent(searchField);
+            return;
+        }
+        if (keyCode == InputConstants.KEY_RETURN || keyCode == InputConstants.KEY_NUMPADENTER) {
+            if (!ui.activateFocused()) insert();
+            return;
+        }
+        String oldSearch = searchField == null ? "" : searchField.getText();
+        super.onKeyPressed(keyCode, typedChar, modifiers);
+        String nextSearch = searchField == null ? "" : searchField.getText();
+        if (!oldSearch.equals(nextSearch)) {
+            search = nextSearch;
+            offset = 0;
+            buildUi();
+            ui.focusComponent(searchField);
+        }
     }
 }

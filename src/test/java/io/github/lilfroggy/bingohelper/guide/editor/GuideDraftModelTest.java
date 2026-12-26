@@ -2,6 +2,9 @@ package io.github.lilfroggy.bingohelper.guide.editor;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
@@ -9,10 +12,12 @@ public final class GuideDraftModelTest {
     public static void main(String[] args) throws Exception {
         createsAnEmptyGuideAtStepZero();
         editingOperationsPreserveOrderAndUnknownData();
+        messageCriteriaCannotBeBlank();
         roundTripsAdvancedGuidePropertiesWithoutFlattening();
         allRuntimeTypesHaveFactories();
         rejectsUnsafeDraftFileNames();
         neuItemRecordsKeepExactIDsAndCleanDisplayNames();
+        neuCatalogIncludesVanillaAndCanonicalizesVariants();
         quickActionsExpandOrderedStepsAsIndependentCopies();
         requirementSetsPreserveCompatibleItemMaps();
         guideEditsCanBeUndoneAndRedone();
@@ -25,7 +30,22 @@ public final class GuideDraftModelTest {
         projectNodesMoveRelativeToDropTargets();
         undoAndRedoRestoreEditorProjectMetadata();
         noOpEditCheckpointsCanBeDiscardedSafely();
-        asyncGroupingUsesRuntimeEffectiveAtSemantics();
+        togetherGroupsExportAtTheirLastCurrentIndex();
+        togetherGroupsKeepExistingAsyncRequirements();
+        togetherGroupsRecalculateAfterInsertionAndMovement();
+        togetherGroupsReconcileAfterDeletion();
+        togetherGroupsSurviveProjectReloadWithStableIdentities();
+        invalidTogetherGroupsAreRejected();
+        editorGroupsRemainIndependentFromDoTogether();
+        editorGroupsFollowPlaybackOrder();
+        creatingFolderKeepsSelectedNeighboringStepsInPlaybackOrder();
+        doTogetherKeepsEveryTreeRowInPlaybackOrder();
+        editorGroupsKeepStableMembershipAfterReloadAndDeletion();
+        editorGroupsCollapseNestAndPersistHierarchy();
+        legacyDoTogetherMetadataMigrates();
+        stepTitlesAndNotesGenerateOnlyEditorManagedInstructions();
+        generatedItemLinesKeepOrderAndRespectStepColors();
+        globalThemeColorsApplyToGeneratedInstructions();
         externalPlaceFormatsMergeWithoutOverwritingManualEntries();
     }
 
@@ -62,6 +82,17 @@ public final class GuideDraftModelTest {
         assert reopened.steps().size() == 2;
         assert reopened.steps().get(1).getAsJsonObject().get("futureRuntimeField").getAsString().equals("do not discard");
         assert reopened.root().getAsJsonObject("data").get("stepIndex").getAsInt() == 0;
+    }
+
+    private static void messageCriteriaCannotBeBlank() {
+        GuideDraft draft = GuideDraft.create("Message criteria");
+        JsonObject step = GuideStepType.MESSAGE.createStep();
+        step.addProperty("instruction", "Wait for the message.");
+        step.addProperty("criteria", "   ");
+        draft.addStep(step, 0);
+        assert !GuideDraftStore.validationErrors(draft.toJson()).isEmpty();
+        draft.step(0).addProperty("criteria", "You completed");
+        assert GuideDraftStore.validationErrors(draft.toJson()).isEmpty();
     }
 
     private static void allRuntimeTypesHaveFactories() {
@@ -123,6 +154,41 @@ public final class GuideDraftModelTest {
         assert item.id().equals("ASPECT_OF_THE_END");
         assert item.name().equals("Aspect of the End");
         assert item.lore().equals(List.of("Sharpness V", "Damage: +100"));
+    }
+
+    private static void neuCatalogIncludesVanillaAndCanonicalizesVariants() {
+        JsonArray cached = new JsonArray();
+        addCachedItem(cached, "STICK", "Stick");
+        addCachedItem(cached, "WHEAT", "Wheat");
+        addCachedItem(cached, "LOG-2", "Birch Wood");
+        addCachedItem(cached, "INK_SACK-3", "Cocoa Beans");
+        addCachedItem(cached, "ROGUE_SWORD", "Rogue Sword");
+        addCachedItem(cached, "TEST_NPC", "Test NPC");
+        addCachedItem(cached, "TEST_MONSTER", "Test Monster");
+
+        assert ItemCatalogStore.normalizeCachedItems(cached);
+        assert !ItemCatalogStore.normalizeCachedItems(cached);
+        assert ItemCatalogStore.searchItems(cached, "STICK").stream()
+            .anyMatch(item -> item.id().equals("STICK"));
+        assert ItemCatalogStore.searchItems(cached, "WHEAT").stream()
+            .anyMatch(item -> item.id().equals("WHEAT"));
+        assert ItemCatalogStore.searchItems(cached, "LOG:2").stream()
+            .anyMatch(item -> item.id().equals("LOG:2"));
+        assert ItemCatalogStore.searchItems(cached, "LOG-2").stream()
+            .anyMatch(item -> item.id().equals("LOG:2"));
+        assert ItemCatalogStore.searchItems(cached, "INK_SACK:3").stream()
+            .anyMatch(item -> item.id().equals("INK_SACK:3"));
+        assert ItemCatalogStore.searchItems(cached, "ROGUE_SWORD").stream()
+            .anyMatch(item -> item.id().equals("ROGUE_SWORD"));
+        assert ItemCatalogStore.searchItems(cached, "TEST").isEmpty();
+    }
+
+    private static void addCachedItem(JsonArray items, String id, String name) {
+        JsonObject item = new JsonObject();
+        item.addProperty("id", id);
+        item.addProperty("name", name);
+        item.add("lore", new JsonArray());
+        items.add(item);
     }
 
     private static void quickActionsExpandOrderedStepsAsIndependentCopies() {
@@ -381,7 +447,7 @@ public final class GuideDraftModelTest {
         GuideProjectStore.moveNodeRelative(project, ids.get(2), ids.get(0), true);
         List<String> reordered = GuideProjectStore.rows(project).stream()
             .filter(row -> row.type().equals("step")).map(GuideProjectStore.Row::id).toList();
-        assert reordered.equals(List.of(ids.get(2), ids.get(0), ids.get(1)));
+        assert reordered.equals(ids);
         GuideProjectStore.moveNodeRelative(project, ids.get(2), ids.get(1), false);
         reordered = GuideProjectStore.rows(project).stream()
             .filter(row -> row.type().equals("step")).map(GuideProjectStore.Row::id).toList();
@@ -453,26 +519,519 @@ public final class GuideDraftModelTest {
         assert navigation.get("waypointIndex").getAsInt() == -1;
     }
 
-    private static void asyncGroupingUsesRuntimeEffectiveAtSemantics() {
+    private static void togetherGroupsExportAtTheirLastCurrentIndex() {
+        GuideDraft draft = togetherDraft(4);
+        JsonObject project = attachProject(draft);
+        assert draft.setDoTogether(List.of(0, 1, 2)) == 2;
+
+        JsonObject exported = GuideProjectStore.exportGuide(project, draft);
+        JsonArray steps = exported.getAsJsonObject("data").getAsJsonArray("steps");
+        for (int i = 0; i < 3; i++) {
+            assert steps.get(i).getAsJsonObject().getAsJsonObject("async")
+                .get("effectiveAt").getAsInt() == 2;
+        }
+        assert !steps.get(3).getAsJsonObject().has("async");
+        assert GuideDraftStore.validationErrors(GuideProjectStore.exportJson(project, draft)).isEmpty();
+        assert !exported.toString().contains("doTogetherSets");
+        assert !exported.toString().contains("dueHereStepId");
+        assert !exported.toString().contains("stepIds");
+
+        GuideDraft endDraft = togetherDraft(4);
+        JsonObject endProject = attachProject(endDraft);
+        assert endDraft.setDoTogether(List.of(1, 2, 3)) == 3;
+        JsonArray endSteps = GuideProjectStore.exportGuide(endProject, endDraft)
+            .getAsJsonObject("data").getAsJsonArray("steps");
+        for (int i = 1; i < 4; i++) {
+            assert endSteps.get(i).getAsJsonObject().getAsJsonObject("async")
+                .get("effectiveAt").getAsInt() == 3;
+        }
+    }
+
+    private static void togetherGroupsKeepExistingAsyncRequirements() {
+        GuideDraft draft = togetherDraft(3);
+        JsonObject requirements = com.google.gson.JsonParser.parseString(
+            "{\"entity\":{\"line\":\"NEAREST\",\"type\":\"Goblin\"},\"waitSeconds\":5}").getAsJsonObject();
+        JsonObject async = new JsonObject();
+        async.addProperty("effectiveIn", 2);
+        async.add("requirements", requirements.deepCopy());
+        draft.step(1).add("async", async);
+        JsonObject project = attachProject(draft);
+        draft.setDoTogether(List.of(0, 1, 2));
+
+        JsonObject exportedAsync = GuideProjectStore.exportGuide(project, draft)
+            .getAsJsonObject("data").getAsJsonArray("steps").get(1).getAsJsonObject()
+            .getAsJsonObject("async");
+        assert exportedAsync.getAsJsonObject("requirements").equals(requirements);
+        assert !exportedAsync.has("effectiveIn");
+        assert exportedAsync.get("effectiveAt").getAsInt() == 2;
+    }
+
+    private static void togetherGroupsRecalculateAfterInsertionAndMovement() {
+        GuideDraft inserted = togetherDraft(4);
+        JsonObject insertedProject = attachProject(inserted);
+        inserted.setDoTogether(List.of(1, 2));
+        List<String> originalIds = inserted.stepIds();
+        inserted.addStep(messageStep(), 0);
+        assert inserted.stepIds().get(2).equals(originalIds.get(1));
+        assert GuideProjectStore.isDueHere(insertedProject, originalIds.get(2));
+        JsonObject insertedExport = GuideProjectStore.exportGuide(insertedProject, inserted);
+        assert insertedExport.getAsJsonObject("data").getAsJsonArray("steps").get(2)
+            .getAsJsonObject().getAsJsonObject("async").get("effectiveAt").getAsInt() == 3;
+        assert insertedExport.getAsJsonObject("data").getAsJsonArray("steps").get(3)
+            .getAsJsonObject().getAsJsonObject("async").get("effectiveAt").getAsInt() == 3;
+
+        GuideDraft movedMember = togetherDraft(5);
+        JsonObject memberProject = attachProject(movedMember);
+        movedMember.setDoTogether(List.of(0, 1, 2));
+        String oldLastMember = movedMember.stepId(2);
+        movedMember.moveStep(2, 4);
+        JsonArray groups = memberProject.getAsJsonArray("doTogetherSets");
+        assert groups.size() == 1;
+        assert groups.get(0).getAsJsonObject().getAsJsonArray("stepIds").size() == 2;
+        assert GuideProjectStore.isDueHere(memberProject, movedMember.stepId(1));
+        assert !GuideProjectStore.isDueHere(memberProject, oldLastMember);
+        JsonArray movedExport = GuideProjectStore.exportGuide(memberProject, movedMember)
+            .getAsJsonObject("data").getAsJsonArray("steps");
+        assert movedExport.get(0).getAsJsonObject().getAsJsonObject("async").get("effectiveAt").getAsInt() == 1;
+        assert movedExport.get(1).getAsJsonObject().getAsJsonObject("async").get("effectiveAt").getAsInt() == 1;
+        assert !movedExport.get(4).getAsJsonObject().has("async");
+
+        GuideDraft movedGroup = togetherDraft(5);
+        JsonObject groupProject = attachProject(movedGroup);
+        movedGroup.setDoTogether(List.of(1, 2, 3));
+        List<String> groupIds = movedGroup.stepIds().subList(1, 4);
+        movedGroup.moveSteps(List.of(1, 2, 3), -1);
+        JsonArray groupedExport = GuideProjectStore.exportGuide(groupProject, movedGroup)
+            .getAsJsonObject("data").getAsJsonArray("steps");
+        for (int i = 0; i < 3; i++) {
+            assert groupedExport.get(i).getAsJsonObject().getAsJsonObject("async")
+                .get("effectiveAt").getAsInt() == 2;
+        }
+        assert GuideProjectStore.isDueHere(groupProject, groupIds.get(2));
+    }
+
+    private static void togetherGroupsReconcileAfterDeletion() {
+        GuideDraft draft = togetherDraft(5);
+        JsonObject project = attachProject(draft);
+        draft.setDoTogether(List.of(1, 2, 3));
+        String secondMember = draft.stepId(2);
+        String lastMember = draft.stepId(3);
+        draft.removeSteps(List.of(0, 4));
+        assert GuideProjectStore.isDueHere(project, lastMember);
+        JsonArray afterOuterDeletes = GuideProjectStore.exportGuide(project, draft)
+            .getAsJsonObject("data").getAsJsonArray("steps");
+        for (JsonElement step : afterOuterDeletes) {
+            assert step.getAsJsonObject().getAsJsonObject("async").get("effectiveAt").getAsInt() == 2;
+        }
+
+        draft.removeStep(1);
+        assert !draft.stepIds().contains(secondMember);
+        assert project.getAsJsonArray("doTogetherSets").size() == 1;
+        assert project.getAsJsonArray("doTogetherSets").get(0).getAsJsonObject()
+            .getAsJsonArray("stepIds").size() == 2 : project;
+        assert GuideProjectStore.isDueHere(project, lastMember);
+        draft.removeStep(0);
+        assert project.getAsJsonArray("doTogetherSets").isEmpty();
+    }
+
+    private static void togetherGroupsSurviveProjectReloadWithStableIdentities() throws Exception {
+        GuideDraft draft = togetherDraft(4);
+        JsonObject project = attachProject(draft);
+        draft.setDoTogether(List.of(0, 1, 2));
+        List<String> ids = draft.stepIds();
+        String sidecar = project.toString();
+        GuideDraft reopened = GuideDraft.parse(draft.toJson());
+        JsonObject reopenedProject = GuideProjectStore.parseProject(sidecar, reopened);
+        reopened.attachProject(reopenedProject);
+
+        assert reopened.stepIds().equals(ids);
+        assert GuideProjectStore.isDueHere(reopenedProject, ids.get(2));
+        JsonArray steps = GuideProjectStore.exportGuide(reopenedProject, reopened)
+            .getAsJsonObject("data").getAsJsonArray("steps");
+        for (int i = 0; i < 3; i++) {
+            assert steps.get(i).getAsJsonObject().getAsJsonObject("async")
+                .get("effectiveAt").getAsInt() == 2;
+        }
+    }
+
+    private static void invalidTogetherGroupsAreRejected() throws Exception {
+        GuideDraft draft = togetherDraft(4);
+        JsonObject project = attachProject(draft);
+        boolean rejected = false;
+        try {
+            draft.setDoTogether(List.of(0, 2));
+        } catch (IllegalArgumentException exception) {
+            rejected = true;
+        }
+        assert rejected;
+
+        draft.setDoTogether(List.of(0, 1));
+        JsonObject invalidProject = project.deepCopy();
+        JsonObject group = invalidProject.getAsJsonArray("doTogetherSets").get(0).getAsJsonObject();
+        JsonArray nonconsecutive = new JsonArray();
+        nonconsecutive.add(draft.stepId(0));
+        nonconsecutive.add(draft.stepId(2));
+        group.add("stepIds", nonconsecutive);
+        group.addProperty("dueHereStepId", draft.stepId(2));
+        rejected = false;
+        try {
+            GuideProjectStore.parseProject(invalidProject.toString(), GuideDraft.parse(draft.toJson()));
+        } catch (java.io.IOException exception) {
+            rejected = true;
+        }
+        assert rejected;
+    }
+
+    private static void editorGroupsRemainIndependentFromDoTogether() {
+        GuideDraft draft = togetherDraft(4);
+        JsonObject project = attachProject(draft);
+        String structuralGroupId = GuideProjectStore.createStepGroup(project, draft, List.of(0, 1), "Optional pair");
+        assert GuideProjectStore.isStepGroupSelection(project, draft, List.of(0, 1));
+        assert GuideProjectStore.stepGroupForStep(project, draft.stepId(0)).get("groupId").getAsString()
+            .equals(structuralGroupId);
+        assert project.getAsJsonArray("doTogetherSets").isEmpty();
+
+        draft.setDoTogether(List.of(2, 3));
+        assert project.getAsJsonArray("stepGroups").size() == 1;
+        assert project.getAsJsonArray("doTogetherSets").size() == 1;
+        JsonArray exportedSteps = GuideProjectStore.exportGuide(project, draft)
+            .getAsJsonObject("data").getAsJsonArray("steps");
+        assert !exportedSteps.get(0).getAsJsonObject().has("async");
+        assert !exportedSteps.get(1).getAsJsonObject().has("async");
+        assert exportedSteps.get(2).getAsJsonObject().getAsJsonObject("async").get("effectiveAt").getAsInt() == 3;
+        assert exportedSteps.get(3).getAsJsonObject().getAsJsonObject("async").get("effectiveAt").getAsInt() == 3;
+        assert !GuideProjectStore.exportJson(project, draft).contains("stepGroups");
+
+        draft.moveStep(2, 0);
+        assert GuideProjectStore.stepGroupForStep(project, draft.stepId(1)).get("groupId").getAsString()
+            .equals(structuralGroupId);
+    }
+
+    private static void editorGroupsFollowPlaybackOrder() {
+        GuideDraft draft = togetherDraft(6);
+        JsonObject project = attachProject(draft);
+        String originalExport = GuideProjectStore.exportJson(project, draft);
+        String groupId = GuideProjectStore.createStepGroup(project, draft, List.of(2, 3, 4), "Middle");
+
+        List<String> expected = List.of("root", draft.stepId(0), draft.stepId(1), groupId,
+            draft.stepId(2), draft.stepId(3), draft.stepId(4), draft.stepId(5));
+        assert GuideProjectStore.rows(project).stream().map(GuideProjectStore.Row::id).toList().equals(expected);
+        assert GuideProjectStore.exportJson(project, draft).equals(originalExport);
+
+        GuideProjectStore.toggleStepGroupCollapsed(project, draft, groupId);
+        assert GuideProjectStore.rows(project).stream().map(GuideProjectStore.Row::id).toList()
+            .equals(List.of("root", draft.stepId(0), draft.stepId(1), groupId, draft.stepId(5)));
+        assert GuideProjectStore.exportJson(project, draft).equals(originalExport);
+        GuideProjectStore.toggleStepGroupCollapsed(project, draft, groupId);
+        GuideProjectStore.removeStepGroup(project, draft, groupId);
+        assert GuideProjectStore.rows(project).stream().map(GuideProjectStore.Row::id).toList()
+            .equals(List.of("root", draft.stepId(0), draft.stepId(1), draft.stepId(2),
+                draft.stepId(3), draft.stepId(4), draft.stepId(5)));
+        assert GuideProjectStore.exportJson(project, draft).equals(originalExport);
+
+        GuideDraft folderDraft = togetherDraft(6);
+        JsonObject folderProject = attachProject(folderDraft);
+        GuideProjectStore.createFolder(folderProject, "root", "Middle steps");
+        String folderId = folderProject.getAsJsonObject("root").getAsJsonArray("children")
+            .get(6).getAsJsonObject().get("id").getAsString();
+        GuideProjectStore.moveSteps(folderProject,
+            List.of(folderDraft.stepId(2), folderDraft.stepId(3), folderDraft.stepId(4)), folderId);
+        String folderGroupId = GuideProjectStore.createStepGroup(folderProject, folderDraft,
+            List.of(2, 3, 4), "Folder group");
+        List<GuideProjectStore.Row> folderRows = GuideProjectStore.rows(folderProject);
+        assert folderRows.stream().filter(row -> row.type().equals("step"))
+            .map(GuideProjectStore.Row::id).toList().equals(folderDraft.stepIds());
+        int folderRowIndex = folderRows.stream().map(GuideProjectStore.Row::id).toList().indexOf(folderId);
+        assert folderRows.get(folderRowIndex + 1).id().equals(folderGroupId);
+
+        boolean rejected = false;
+        try {
+            GuideProjectStore.createStepGroup(project, draft, List.of(1, 3), "Not neighbors");
+        } catch (IllegalArgumentException exception) {
+            rejected = true;
+        }
+        assert rejected;
+        assert project.getAsJsonArray("stepGroups").isEmpty();
+    }
+
+    private static void creatingFolderKeepsSelectedNeighboringStepsInPlaybackOrder() {
+        GuideDraft draft = togetherDraft(5);
+        JsonObject project = attachProject(draft);
+        String firstSelectedId = draft.stepId(1);
+        String secondSelectedId = draft.stepId(2);
+
+        String folderId = GuideProjectStore.createFolderWithSteps(project, draft, "root", "Selected steps",
+            List.of(1, 2));
+        List<GuideProjectStore.Row> rows = GuideProjectStore.rows(project);
+        assert rows.stream().map(GuideProjectStore.Row::id).toList().equals(List.of(
+            "root", draft.stepId(0), folderId, firstSelectedId, secondSelectedId, draft.stepId(3), draft.stepId(4)))
+            : rows;
+        assert rows.stream().map(GuideProjectStore.Row::type).toList().equals(List.of(
+            "folder", "step", "folder", "step", "step", "step", "step"));
+        assert rows.stream().filter(row -> row.type().equals("step") &&
+            (row.id().equals(firstSelectedId) || row.id().equals(secondSelectedId)))
+            .allMatch(row -> folderId.equals(row.parentId()));
+        assert GuideProjectStore.exportGuide(project, draft).getAsJsonObject("data")
+            .getAsJsonArray("steps").size() == 5;
+
+        boolean rejected = false;
+        try {
+            GuideProjectStore.createFolderWithSteps(project, draft, "root", "Empty", List.of());
+        } catch (IllegalArgumentException expected) {
+            rejected = expected.getMessage().equals("Select steps first.");
+        }
+        assert rejected;
+        rejected = false;
+        try {
+            GuideProjectStore.createFolderWithSteps(project, draft, "root", "Not neighboring", List.of(0, 2));
+        } catch (IllegalArgumentException expected) {
+            rejected = true;
+        }
+        assert rejected;
+    }
+
+    private static void doTogetherKeepsEveryTreeRowInPlaybackOrder() {
+        GuideDraft draft = togetherDraft(6);
+        JsonObject project = attachProject(draft);
+        String structuralGroup = GuideProjectStore.createStepGroup(project, draft, List.of(1, 2), "Visual folder");
+        List<String> expected = List.of("root", draft.stepId(0), structuralGroup, draft.stepId(1), draft.stepId(2),
+            draft.stepId(3), draft.stepId(4), draft.stepId(5));
+
+        draft.setDoTogether(List.of(1, 2, 3));
+        List<GuideProjectStore.Row> groupedRows = GuideProjectStore.rows(project);
+        assert groupedRows.stream().map(GuideProjectStore.Row::id).toList().equals(expected) : groupedRows;
+        assert groupedRows.stream().filter(row -> row.type().equals("step")).count() == 6;
+        assert GuideProjectStore.isDueHere(project, draft.stepId(3));
+        assert !GuideProjectStore.isDueHere(project, draft.stepId(4));
+
+        GuideProjectStore.clearDoTogetherContaining(project, draft, List.of(2));
+        List<GuideProjectStore.Row> ungroupedRows = GuideProjectStore.rows(project);
+        assert ungroupedRows.stream().map(GuideProjectStore.Row::id).toList().equals(expected) : ungroupedRows;
+        assert ungroupedRows.stream().filter(row -> row.type().equals("step")).count() == 6;
+    }
+
+    private static void editorGroupsKeepStableMembershipAfterReloadAndDeletion() throws Exception {
+        GuideDraft draft = togetherDraft(5);
+        JsonObject project = attachProject(draft);
+        List<String> members = List.of(draft.stepId(0), draft.stepId(1), draft.stepId(2));
+        String groupId = GuideProjectStore.createStepGroup(project, draft, List.of(0, 1, 2), "Neighbors");
+        String saved = project.toString();
+        GuideDraft reopened = GuideDraft.parse(draft.toJson());
+        JsonObject reopenedProject = GuideProjectStore.parseProject(saved, reopened);
+        reopened.attachProject(reopenedProject);
+        assert reopened.stepIds().equals(draft.stepIds());
+        assert GuideProjectStore.isStepGroupSelection(reopenedProject, reopened, List.of(0, 1, 2));
+        assert GuideProjectStore.stepGroupForStep(reopenedProject, members.get(2)).get("groupId").getAsString()
+            .equals(groupId);
+
+        reopened.removeStep(1);
+        JsonArray remaining = reopenedProject.getAsJsonArray("stepGroups").get(0).getAsJsonObject()
+            .getAsJsonArray("stepIds");
+        assert remaining.size() == 2;
+        assert remaining.get(0).getAsString().equals(members.get(0));
+        assert remaining.get(1).getAsString().equals(members.get(2));
+        reopened.removeStep(reopened.stepIds().indexOf(members.get(0)));
+        assert reopenedProject.getAsJsonArray("stepGroups").size() == 1;
+        assert reopenedProject.getAsJsonArray("stepGroups").get(0).getAsJsonObject()
+            .getAsJsonArray("stepIds").get(0).getAsString().equals(members.get(2));
+    }
+
+    private static void editorGroupsCollapseNestAndPersistHierarchy() throws Exception {
+        GuideDraft draft = togetherDraft(4);
+        JsonObject project = attachProject(draft);
+        String firstGroup = GuideProjectStore.createStepGroup(project, draft, List.of(0, 1), "First pair");
+        String secondGroup = GuideProjectStore.createStepGroup(project, draft, List.of(2, 3), "Second pair");
+        String parentGroup = GuideProjectStore.createParentStepGroup(project, draft,
+            List.of(firstGroup, secondGroup), "Both pairs");
+
+        assert GuideProjectStore.stepGroupById(project, firstGroup).get("parentGroupId").getAsString()
+            .equals(parentGroup);
+        assert GuideProjectStore.stepGroupById(project, secondGroup).get("parentGroupId").getAsString()
+            .equals(parentGroup);
+        assert GuideProjectStore.stepGroupStepCount(project, parentGroup) == 4;
+        List<GuideProjectStore.Row> expandedRows = GuideProjectStore.rows(project);
+        assert expandedRows.stream().filter(row -> row.type().equals("group")).count() == 3;
+        assert expandedRows.stream().filter(row -> row.type().equals("step")).count() == 4;
+
+        GuideProjectStore.toggleStepGroupCollapsed(project, draft, parentGroup);
+        assert GuideProjectStore.rows(project).stream()
+            .filter(row -> row.type().equals("step") || row.type().equals("group")).count() == 1;
+        String saved = project.toString();
+        GuideDraft reopened = GuideDraft.parse(draft.toJson());
+        JsonObject reopenedProject = GuideProjectStore.parseProject(saved, reopened);
+        reopened.attachProject(reopenedProject);
+        assert GuideProjectStore.stepGroupById(reopenedProject, parentGroup).get("collapsed").getAsBoolean();
+        assert GuideProjectStore.stepGroupById(reopenedProject, firstGroup).get("parentGroupId").getAsString()
+            .equals(parentGroup);
+
+        GuideProjectStore.toggleStepGroupCollapsed(reopenedProject, reopened, parentGroup);
+        assert reopened.undo();
+        assert GuideProjectStore.stepGroupById(reopenedProject, parentGroup).get("collapsed").getAsBoolean();
+        assert reopened.redo();
+        assert !GuideProjectStore.stepGroupById(reopenedProject, parentGroup).get("collapsed").getAsBoolean();
+        GuideProjectStore.toggleStepGroupCollapsed(reopenedProject, reopened, firstGroup);
+        List<GuideProjectStore.Row> partiallyCollapsed = GuideProjectStore.rows(reopenedProject);
+        assert partiallyCollapsed.stream().filter(row -> row.type().equals("step")).count() == 2;
+        assert partiallyCollapsed.stream().anyMatch(row ->
+            row.id().equals(firstGroup) && !row.expanded());
+
+        GuideProjectStore.removeStepGroup(reopenedProject, reopened, parentGroup);
+        assert !GuideProjectStore.stepGroupById(reopenedProject, firstGroup).has("parentGroupId");
+        assert !GuideProjectStore.stepGroupById(reopenedProject, secondGroup).has("parentGroupId");
+
+        GuideDraft nestedDraft = togetherDraft(6);
+        JsonObject nestedProject = attachProject(nestedDraft);
+        String outer = GuideProjectStore.createStepGroup(nestedProject, nestedDraft, List.of(1, 2, 3, 4), "Outer");
+        String inner = GuideProjectStore.createStepGroup(nestedProject, nestedDraft, List.of(2, 3), "Inner");
+        assert GuideProjectStore.stepGroupById(nestedProject, outer).getAsJsonArray("stepIds").size() == 2;
+        assert GuideProjectStore.stepGroupById(nestedProject, inner).get("parentGroupId").getAsString().equals(outer);
+        assert GuideProjectStore.stepGroupStepCount(nestedProject, outer) == 4;
+        assert GuideProjectStore.rows(nestedProject).stream().map(GuideProjectStore.Row::id).toList()
+            .equals(List.of("root", nestedDraft.stepId(0), outer, nestedDraft.stepId(1), inner,
+                nestedDraft.stepId(2), nestedDraft.stepId(3), nestedDraft.stepId(4), nestedDraft.stepId(5)));
+
+        JsonObject invalid = reopenedProject.deepCopy();
+        GuideProjectStore.stepGroupById(invalid, firstGroup).addProperty("parentGroupId", secondGroup);
+        GuideProjectStore.stepGroupById(invalid, secondGroup).addProperty("parentGroupId", firstGroup);
+        boolean rejected = false;
+        try {
+            GuideProjectStore.parseProject(invalid.toString(), GuideDraft.parse(reopened.toJson()));
+        } catch (java.io.IOException exception) {
+            rejected = true;
+        }
+        assert rejected;
+    }
+
+    private static void legacyDoTogetherMetadataMigrates() throws Exception {
+        GuideDraft draft = togetherDraft(3);
+        JsonObject project = attachProject(draft);
+        draft.setDoTogether(List.of(0, 1, 2));
+        JsonArray oldDoTogetherSets = project.remove("doTogetherSets").getAsJsonArray();
+        project.remove("stepGroups");
+        project.add("asyncGroups", oldDoTogetherSets);
+        project.addProperty("formatVersion", 1);
+
+        JsonObject reopenedProject = GuideProjectStore.parseProject(project.toString(), GuideDraft.parse(draft.toJson()));
+        assert reopenedProject.get("formatVersion").getAsInt() == 2;
+        assert !reopenedProject.has("asyncGroups");
+        assert reopenedProject.getAsJsonArray("doTogetherSets").size() == 1;
+        assert reopenedProject.getAsJsonArray("stepGroups").isEmpty();
+    }
+
+    private static void stepTitlesAndNotesGenerateOnlyEditorManagedInstructions() throws Exception {
+        GuideDraft draft = GuideDraft.create("Generated instructions");
+        JsonObject step = messageStep();
+        step.addProperty("instruction", "&aHand-written instruction\nA second line");
+        draft.addStep(step, 0);
+        JsonObject project = GuideProjectStore.create(draft);
+        String stepId = draft.stepId(0);
+
+        JsonObject importedMetadata = GuideProjectStore.stepMetadata(project, stepId);
+        assert importedMetadata.get("title").getAsString().equals("Hand-written instruction");
+        assert GuideProjectStore.exportGuide(project, draft).getAsJsonObject("data")
+            .getAsJsonArray("steps").get(0).getAsJsonObject().get("instruction").getAsString()
+            .equals("&aHand-written instruction\nA second line");
+
+        GuideProjectStore.updateStepMetadata(project, stepId, "Find the crypt", "Bring a pickaxe.");
+        GuideProjectStore.confirmUnknownItemId(project, draft, stepId, "LOCAL_UNKNOWN_ID");
+        assert GuideProjectStore.isUnknownItemConfirmed(project, stepId, "LOCAL_UNKNOWN_ID");
+
+        JsonObject exported = GuideProjectStore.exportGuide(project, draft)
+            .getAsJsonObject("data").getAsJsonArray("steps").get(0).getAsJsonObject();
+        assert exported.get("instruction").getAsString().equals("&5Find the crypt\nBring a pickaxe.");
+        assert !exported.has("title") && !exported.has("note");
+        assert GuideDraftStore.validationErrors(GuideProjectStore.exportJson(project, draft)).isEmpty();
+
+        JsonObject reloadedProject = GuideProjectStore.parseProject(project.toString(), draft);
+        JsonObject reloadedMetadata = GuideProjectStore.stepMetadata(reloadedProject, stepId);
+        assert reloadedMetadata.get("title").getAsString().equals("Find the crypt");
+        assert reloadedMetadata.get("note").getAsString().equals("Bring a pickaxe.");
+        assert !reloadedMetadata.get("instructionOverride").getAsBoolean();
+        assert GuideProjectStore.isUnknownItemConfirmed(reloadedProject, stepId, "LOCAL_UNKNOWN_ID");
+
+        GuideDraft duplicate = GuideDraft.parse(draft.toJson());
+        JsonObject duplicateProject = GuideProjectStore.copyForDraft(project, draft, duplicate);
+        JsonObject duplicateMetadata = GuideProjectStore.stepMetadata(duplicateProject, duplicate.stepId(0));
+        assert duplicateMetadata.get("title").getAsString().equals("Find the crypt");
+        assert duplicateMetadata.get("note").getAsString().equals("Bring a pickaxe.");
+        assert GuideProjectStore.isUnknownItemConfirmed(duplicateProject, duplicate.stepId(0), "LOCAL_UNKNOWN_ID");
+        assert GuideProjectStore.exportGuide(duplicateProject, duplicate).getAsJsonObject("data")
+            .getAsJsonArray("steps").get(0).getAsJsonObject().get("instruction").getAsString()
+            .equals("&5Find the crypt\nBring a pickaxe.");
+    }
+
+    private static void globalThemeColorsApplyToGeneratedInstructions() throws Exception {
+        GuideDraft draft = GuideDraft.create("Global theme");
+        JsonObject step = GuideStepType.BUY.createStep();
+        step.addProperty("instruction", "");
+        JsonObject items = new JsonObject();
+        items.addProperty("ROGUE_SWORD", 2);
+        step.add("items", items);
+        draft.addStep(step, 0);
+        JsonObject project = attachProject(draft);
+        GuideProjectStore.updateStepMetadata(project, draft.stepId(0), "Buy a sword", "");
+        JsonObject theme = new JsonObject();
+        theme.addProperty("title", "&d");
+        theme.addProperty("item", "&a");
+        theme.addProperty("count", "&e");
+        theme.addProperty("skillLevel", "&c&l");
+        GuideProjectStore.setGlobalTheme(project, draft, theme);
+
+        JsonObject exported = GuideProjectStore.exportGuide(project, draft);
+        String instruction = exported.getAsJsonObject("data").getAsJsonArray("steps")
+            .get(0).getAsJsonObject().get("instruction").getAsString();
+        assert instruction.equals("&dBuy a sword\n&aRogue Sword &e(%n%) &7of 2") : instruction;
+        assert !exported.getAsJsonObject("data").getAsJsonArray("steps")
+            .get(0).getAsJsonObject().has("globalTheme");
+        assert GuideDraftStore.validationErrors(GuideProjectStore.exportJson(project, draft)).isEmpty();
+
+        JsonObject reloaded = GuideProjectStore.parseProject(project.toString(), draft);
+        assert GuideProjectStore.globalTheme(reloaded).equals(theme);
+    }
+
+    private static void generatedItemLinesKeepOrderAndRespectStepColors() {
+        GuideDraft draft = GuideDraft.create("Generated item lines");
+        JsonObject step = GuideStepType.BUY.createStep();
+        step.addProperty("instruction", "");
+        JsonObject items = new JsonObject();
+        items.addProperty("ROGUE_SWORD", 2);
+        items.addProperty("BOOSTER_COOKIE", 3);
+        step.add("items", items);
+        draft.addStep(step, 0);
+        JsonObject project = attachProject(draft);
+        String stepId = draft.stepId(0);
+        GuideProjectStore.updateStepMetadata(project, stepId, "Buy these items", "");
+        JsonObject theme = new JsonObject();
+        theme.addProperty("title", "&d");
+        theme.addProperty("item", "&a");
+        theme.addProperty("count", "&e");
+        theme.addProperty("skillLevel", "&c&l");
+        GuideProjectStore.setStepTheme(project, draft, stepId, true, theme);
+
+        String instruction = GuideProjectStore.exportGuide(project, draft).getAsJsonObject("data")
+            .getAsJsonArray("steps").get(0).getAsJsonObject().get("instruction").getAsString();
+        assert instruction.equals("&dBuy these items\n&aRogue Sword &e(%n%) &7of 2\n" +
+            "&aBooster Cookie &e(%n%) &7of 3") : instruction;
+        assert GuideDraftStore.validationErrors(GuideProjectStore.exportJson(project, draft)).isEmpty();
+    }
+
+    private static GuideDraft togetherDraft(int count) {
         GuideDraft draft = GuideDraft.create("Together");
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < count; i++) {
             JsonObject step = messageStep();
             step.addProperty("instruction", "Step " + i);
             draft.addStep(step, i);
         }
-        assert draft.groupSteps(List.of(1, 2)) == 3;
-        assert draft.step(1).getAsJsonObject("async").get("effectiveAt").getAsInt() == 3;
-        assert draft.step(2).getAsJsonObject("async").get("effectiveAt").getAsInt() == 3;
-        assert GuideDraftStore.validationErrors(draft.toJson()).isEmpty();
-        draft.ungroupSteps(List.of(1, 2));
-        assert !draft.step(1).has("async");
-        assert !draft.step(2).has("async");
-        assert draft.groupSteps(List.of(2, 3)) == 3;
-        assert draft.step(3).getAsJsonObject("async").get("effectiveAt").getAsInt() == 3;
-        assert GuideDraftStore.validationErrors(draft.toJson()).isEmpty();
+        return draft;
     }
 
-    private static void externalPlaceFormatsMergeWithoutOverwritingManualEntries() {
+    private static JsonObject attachProject(GuideDraft draft) {
+        JsonObject project = GuideProjectStore.create(draft);
+        draft.attachProject(project);
+        return project;
+    }
+
+    private static void externalPlaceFormatsMergeWithoutOverwritingManualEntries() throws Exception {
         JsonObject graph = com.google.gson.JsonParser.parseString("""
             {"1":{"Position":"-23.0:76.0:-11.0","Name":"Captain Baha","Tags":["npc"],"Neighbours":{"2":2.8}},
              "2":{"Position":"0:70:0"}}
@@ -492,6 +1051,30 @@ public final class GuideDraftModelTest {
         assert neuPlaces.size() == 2;
         assert PlaceCatalogStore.hasCoordinates(neuPlaces.get(0).getAsJsonObject());
         assert !PlaceCatalogStore.hasCoordinates(neuPlaces.get(1).getAsJsonObject());
+
+        JsonObject neuNpc = com.google.gson.JsonParser.parseString("""
+            {"internalname":"FARMER_NPC","displayname":"§9Farmer (NPC)","island":"hub",
+             "x":-11.5,"y":72,"z":34,"nbttag":"{SkullOwner:{Properties:{textures:[0:{Name:\\\"textures\\\",Value:\\\"skin-token\\\"}]}}}"}
+            """).getAsJsonObject();
+        JsonObject importedNpc = PlaceDataUpdater.parseNeuNpc(neuNpc);
+        assert importedNpc.get("id").getAsString().equals("neu-npc:farmer_npc");
+        assert importedNpc.get("name").getAsString().equals("Farmer");
+        assert importedNpc.get("island").getAsString().equals("hub");
+        assert importedNpc.get("x").getAsDouble() == -11.5;
+        assert importedNpc.get("skinId").getAsString().equals("skin-token");
+        assert importedNpc.getAsJsonArray("tags").get(0).getAsString().equals("npc");
+        Path neuItems = Files.createTempDirectory("bingohelper-neu-npcs");
+        try {
+            Files.writeString(neuItems.resolve("FARMER_NPC.json"), neuNpc.toString());
+            Files.writeString(neuItems.resolve("STONE.json"), neuNpc.toString());
+            JsonArray localNpcs = PlaceDataUpdater.loadLocalNeuNpcs(neuItems);
+            assert localNpcs.size() == 1;
+            assert localNpcs.get(0).getAsJsonObject().get("id").getAsString().equals("neu-npc:farmer_npc");
+        } finally {
+            Files.deleteIfExists(neuItems.resolve("FARMER_NPC.json"));
+            Files.deleteIfExists(neuItems.resolve("STONE.json"));
+            Files.deleteIfExists(neuItems);
+        }
 
         JsonObject hoppity = com.google.gson.JsonParser.parseString("""
             {"apiEggLocations":{"HUB":{"hub_bazaar":"-40:73:-22"}},

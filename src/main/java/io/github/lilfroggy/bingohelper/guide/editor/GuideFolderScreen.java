@@ -1,35 +1,36 @@
 package io.github.lilfroggy.bingohelper.guide.editor;
 
 import com.google.gson.JsonObject;
+import gg.essential.elementa.ElementaVersion;
+import gg.essential.elementa.WindowScreen;
+import gg.essential.elementa.components.ScrollComponent;
+import gg.essential.elementa.components.UIBlock;
+import gg.essential.elementa.components.UIContainer;
+import gg.essential.elementa.constraints.PixelConstraint;
+import gg.essential.universal.UKeyboard;
 import io.github.lilfroggy.bingohelper.Client;
 import java.util.List;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.input.KeyEvent;
-import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.network.chat.Component;
 import com.mojang.blaze3d.platform.InputConstants;
 
 /** Organizes stable guide-step identities into an editor-only nested folder tree. */
-final class GuideFolderScreen extends Screen {
+final class GuideFolderScreen extends WindowScreen {
     private final Screen returnScreen;
     private final GuideEditorScreen editor;
     private final JsonObject project;
     private List<GuideProjectStore.Row> rows = List.of();
-    private int offset;
     private String selectedFolder = "root";
     private String selectedNode = "root";
     private String selectedNodeType = "folder";
     private String status = "";
     private GuideProjectStore.Row dragSource;
+    private GuideProjectStore.Row dragTarget;
     private boolean dragging;
-    private double dragStartX;
-    private double dragStartY;
-    private double dragX;
-    private double dragY;
+    private final GuideEditorUi ui;
+
     GuideFolderScreen(Screen returnScreen, GuideEditorScreen editor, JsonObject project) {
-        super(Component.literal("Guide Folders"));
+        super(ElementaVersion.V10, true, false);
+        ui = new GuideEditorUi(getWindow());
         this.returnScreen = returnScreen;
         this.editor = editor;
         this.project = project;
@@ -37,14 +38,39 @@ final class GuideFolderScreen extends Screen {
     }
 
     @Override
-    protected void init() {
+    public void initScreen(int screenWidth, int screenHeight) {
+        super.initScreen(screenWidth, screenHeight);
+        buildUi();
+    }
+
+    private void buildUi() {
+        ui.clear();
         rows = GuideProjectStore.rows(project);
-        int listWidth = Math.max(180, Math.min(360, width - 24));
-        int visible = Math.max(1, (height - 160) / 25);
-        offset = Math.min(offset, Math.max(0, rows.size() - visible));
-        for (int row = 0; row < visible && row + offset < rows.size(); row++) {
-            GuideProjectStore.Row item = rows.get(row + offset);
-            int y = 52 + row * 25;
+        ui.panel(null, 0, 0, width, height, GuideEditorUi.BACKGROUND);
+        ui.text(null, 14, 12, width - 28, "FOLDER TREE", GuideEditorUi.TEXT);
+        ui.text(null, 14, 36, width - 28, "Destination: " + folderName(selectedFolder) +
+            "  ·  Drag rows to organize; Alt+Up/Down reorders.", GuideEditorUi.MUTED);
+
+        int listWidth = Math.max(120, Math.min(520, width - 24));
+        boolean compact = width < 500;
+        int listHeight = Math.max(60, height - (compact ? 280 : 220));
+        ScrollComponent treeScroll = ui.scroll(null, 12, 62, listWidth, listHeight);
+        UIContainer treeContent = new UIContainer();
+        treeContent.setX(new PixelConstraint(0));
+        treeContent.setY(new PixelConstraint(0));
+        treeContent.setWidth(new PixelConstraint(listWidth - 16));
+        treeContent.setHeight(new PixelConstraint(Math.max(1, rows.size() * 38)));
+        treeScroll.addChild(treeContent);
+        treeScroll.onMouseDragConsumer((mouseX, mouseY, button) -> {
+            if (dragSource != null && button == 0) dragging = true;
+        });
+        treeScroll.onMouseLeaveRunnable(() -> {
+            if (dragging) dragTarget = null;
+        });
+        treeScroll.onMouseReleaseRunnable(this::finishTreeDrag);
+        for (int row = 0; row < rows.size(); row++) {
+            GuideProjectStore.Row item = rows.get(row);
+            int y = row * 38;
             String label;
             if (item.type().equals("folder")) {
                 label = (item.expanded() ? "[-] " : "[+] ") + item.name();
@@ -55,32 +81,44 @@ final class GuideFolderScreen extends Screen {
                 String instruction = step != null && step.has("instruction") ? step.get("instruction").getAsString() : "";
                 label = (stepIndex + 1) + ". " + type + " — " + instruction.replace('\n', ' ');
             }
-            int depthX = Math.min(item.depth() * 10, Math.max(0, listWidth - 130));
-            int rowX = 12 + depthX;
-            int rowWidth = Math.max(72, listWidth - depthX - 26);
-            addRenderableWidget(Button.builder(Component.literal(shorten(label, Math.max(14, rowWidth / 6))),
-                button -> selectNode(item)).bounds(rowX, y, rowWidth, 21).build());
+            int depthX = Math.min(item.depth() * 14, Math.max(0, listWidth - 160));
+            int rowWidth = Math.max(80, listWidth - depthX - 30);
+            UIBlock rowBlock = ui.button(treeContent, depthX, y, rowWidth, 34,
+                shorten(label, Math.max(12, rowWidth / 7)), () -> {
+                    dragSource = item;
+                    dragTarget = item;
+                    dragging = false;
+                });
+            rowBlock.onMouseEnterRunnable(() -> {
+                if (dragging) dragTarget = item;
+            });
             if (item.type().equals("folder")) {
-                addRenderableWidget(Button.builder(Component.literal(">"), button -> chooseTarget(item.id()))
-                    .bounds(12 + listWidth - 24, y, 22, 21).build());
+                ui.button(treeContent, depthX + rowWidth + 4, y, 24, 34, ">", () -> chooseTarget(item.id()));
             }
         }
 
-        int actionsY = height - 83;
-        addButton("New Folder", 8, actionsY, 84, this::newFolder);
-        addButton("Rename", 96, actionsY, 60, this::renameFolder);
-        addButton("Delete", 160, actionsY, 58, this::deleteFolder);
-        addButton("Duplicate", 222, actionsY, 72, this::duplicateFolder);
-        if (width >= 470) {
-            addButton("Up", 298, actionsY, 42, () -> reorder(-1));
-            addButton("Down", 344, actionsY, 50, () -> reorder(1));
+        int buttonY = height - (compact ? 176 : 104);
+        int buttonGap = 6;
+        int columns = compact ? 3 : 6;
+        int buttonWidth = Math.max(52, Math.min(140, (width - 24 - buttonGap * (columns - 1)) / columns));
+        String[] labels = {"New Folder", "Rename", "Delete", "Duplicate", "Up", "Down"};
+        Runnable[] actions = {this::newFolder, this::renameFolder, this::deleteFolder,
+            this::duplicateFolder, () -> reorder(-1), () -> reorder(1)};
+        for (int i = 0; i < labels.length; i++) {
+            int row = compact ? i / columns : 0;
+            int column = compact ? i % columns : i;
+            ui.button(null, 12 + column * (buttonWidth + buttonGap),
+                buttonY + row * 34, buttonWidth, 28,
+                labels[i], actions[i]);
         }
-        int moveY = height - 57;
-        addButton("Move Selected Steps Here", 8, moveY, Math.min(132, width - 16), this::moveStepsHere);
-        addButton("Move Folder Here", 144, moveY, Math.min(122, width - 152), this::moveFolderHere);
-        if (width >= 430) addButton("Save Folder to Library", 272, moveY, 150, this::saveToLibrary);
-        addRenderableWidget(Button.builder(Component.literal("Done"), button -> close())
-            .bounds(width - 80, height - 31, 72, 20).build());
+        int moveY = height - 68;
+        int actionWidth = Math.max(80, (width - 36) / 3);
+        ui.button(null, 12, moveY, actionWidth, 28, "Move Steps Here", this::moveStepsHere);
+        ui.button(null, 18 + actionWidth, moveY, actionWidth, 28, "Move Folder Here", this::moveFolderHere);
+        ui.button(null, 24 + actionWidth * 2, moveY, actionWidth, 28, "Save to Library", this::saveToLibrary);
+        if (!status.isBlank()) ui.text(null, 12, height - (compact ? 210 : 132), width - 24, status,
+            status.toLowerCase(java.util.Locale.ROOT).contains("could not") ? GuideEditorUi.DANGER : GuideEditorUi.WARNING);
+        ui.button(null, width - 92, height - 34, 80, 26, "Done", this::close);
     }
 
     private void selectNode(GuideProjectStore.Row row) {
@@ -270,13 +308,6 @@ final class GuideFolderScreen extends Screen {
         }
     }
 
-    private GuideProjectStore.Row rowAt(double x, double y) {
-        int listWidth = Math.max(180, Math.min(360, width - 24));
-        if (x < 12 || x >= 12 + listWidth || y < 52) return null;
-        int index = (int) ((y - 52) / 25) + offset;
-        return index >= 0 && index < rows.size() ? rows.get(index) : null;
-    }
-
     private void dropOn(GuideProjectStore.Row target, double y) {
         if (dragSource == null || target == null || dragSource.id().equals("root") ||
             dragSource.id().equals(target.id())) return;
@@ -290,10 +321,10 @@ final class GuideFolderScreen extends Screen {
                 changed("Step moved into " + target.name() + ".");
                 return;
             }
-            int targetRowY = 52 + (rows.indexOf(target) - offset) * 25;
+            int targetRowY = 62 + rows.indexOf(target) * 38;
             double relativeY = y - targetRowY;
             if (dragSource.type().equals("folder") && target.type().equals("folder") &&
-                relativeY >= 8 && relativeY <= 17) {
+                relativeY >= 9 && relativeY <= 29) {
                 checkpoint();
                 GuideProjectStore.moveFolder(project, dragSource.id(), target.id());
                 selectedNode = dragSource.id();
@@ -302,7 +333,7 @@ final class GuideFolderScreen extends Screen {
                 return;
             }
 
-            boolean before = relativeY < 12.5;
+            boolean before = relativeY < 19;
             checkpoint();
             if (dragSource.type().equals("step") && target.type().equals("step")) {
                 int sourceIndex = editor.indexOfStepId(dragSource.id());
@@ -346,109 +377,80 @@ final class GuideFolderScreen extends Screen {
         Client.MINECRAFT.setScreenAndShow(returnScreen);
     }
 
-    private void addButton(String label, int x, int y, int buttonWidth, Runnable action) {
-        if (buttonWidth < 40 || x + buttonWidth > width - 8) return;
-        addRenderableWidget(Button.builder(Component.literal(label), button -> action.run())
-            .bounds(x, y, buttonWidth, 20).build());
-    }
-
     private void rebuild() {
-        clearWidgets();
-        init();
+        buildUi();
     }
 
     private static String shorten(String text, int limit) {
         return text.length() <= limit ? text : text.substring(0, Math.max(0, limit - 1)) + "…";
     }
 
-    @Override
-    public boolean mouseScrolled(double x, double y, double scrollX, double scrollY) {
-        int visible = Math.max(1, (height - 160) / 25);
-        offset = Math.max(0, Math.min(Math.max(0, rows.size() - visible),
-            offset - (int) Math.signum(scrollY)));
-        rebuild();
-        return true;
-    }
-
-    @Override
-    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        if (event.button() == 0) {
-            dragSource = rowAt(event.x(), event.y());
-            dragStartX = dragX = event.x();
-            dragStartY = dragY = event.y();
-            dragging = false;
-        }
-        return super.mouseClicked(event, doubleClick);
-    }
-
-    @Override
-    public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
-        if (event.button() == 0 && dragSource != null) {
-            dragX += dx;
-            dragY += dy;
-            if (Math.hypot(dragX - dragStartX, dragY - dragStartY) > 4) dragging = true;
-            if (dragging) return true;
-        }
-        return super.mouseDragged(event, dx, dy);
-    }
-
-    @Override
-    public boolean mouseReleased(MouseButtonEvent event) {
-        if (event.button() == 0 && dragging) {
-            GuideProjectStore.Row target = rowAt(event.x(), event.y());
-            dropOn(target, event.y());
-            dragSource = null;
-            dragging = false;
-            clearWidgets();
-            init();
-            return true;
+    private void finishTreeDrag() {
+        if (dragging && dragSource != null && dragTarget != null) {
+            double centerY = 62 + rows.indexOf(dragTarget) * 38 + 19;
+            dropOn(dragTarget, centerY);
+        } else if (dragSource != null) {
+            selectNode(dragSource);
         }
         dragSource = null;
+        dragTarget = null;
         dragging = false;
-        return super.mouseReleased(event);
+        rebuild();
     }
 
     @Override
-    public boolean keyPressed(KeyEvent event) {
-        if (Client.MINECRAFT.hasControlDown() && event.key() == InputConstants.KEY_Z) {
+    public void onKeyPressed(int keyCode, char typedChar, UKeyboard.Modifiers modifiers) {
+        if (keyCode == InputConstants.KEY_ESCAPE) {
+            close();
+            return;
+        }
+        if (keyCode == InputConstants.KEY_TAB) {
+            ui.focusNext(Client.MINECRAFT.hasShiftDown());
+            return;
+        }
+        if (Client.MINECRAFT.hasControlDown() && keyCode == InputConstants.KEY_Z) {
             if (Client.MINECRAFT.hasShiftDown()) redo();
             else undo();
-            return true;
+            return;
         }
-        if (Client.MINECRAFT.hasControlDown() && event.key() == InputConstants.KEY_Y) {
+        if (Client.MINECRAFT.hasControlDown() && keyCode == InputConstants.KEY_Y) {
             redo();
-            return true;
+            return;
         }
         if (Client.MINECRAFT.hasControlDown() && Client.MINECRAFT.hasShiftDown() &&
-            event.key() == InputConstants.KEY_N) {
+            keyCode == InputConstants.KEY_N) {
             newFolder();
-            return true;
+            return;
         }
-        if (Client.MINECRAFT.hasControlDown() && event.key() == InputConstants.KEY_D) {
+        if (Client.MINECRAFT.hasControlDown() && keyCode == InputConstants.KEY_D) {
             duplicateFolder();
-            return true;
+            return;
         }
-        if (event.key() == InputConstants.KEY_DELETE) {
+        if (keyCode == InputConstants.KEY_DELETE) {
             deleteFolder();
-            return true;
+            return;
         }
-        if (event.key() == InputConstants.KEY_LEFT) {
+        if (keyCode == InputConstants.KEY_LEFT) {
             setSelectedFolderExpanded(false);
-            return true;
+            return;
         }
-        if (event.key() == InputConstants.KEY_RIGHT) {
+        if (keyCode == InputConstants.KEY_RIGHT) {
             setSelectedFolderExpanded(true);
-            return true;
+            return;
         }
-        if (Client.MINECRAFT.hasAltDown() && event.key() == InputConstants.KEY_UP) {
+        if (Client.MINECRAFT.hasAltDown() && keyCode == InputConstants.KEY_UP) {
             reorder(-1);
-            return true;
+            return;
         }
-        if (Client.MINECRAFT.hasAltDown() && event.key() == InputConstants.KEY_DOWN) {
+        if (Client.MINECRAFT.hasAltDown() && keyCode == InputConstants.KEY_DOWN) {
             reorder(1);
-            return true;
+            return;
         }
-        return super.keyPressed(event);
+        if (keyCode == InputConstants.KEY_RETURN || keyCode == InputConstants.KEY_NUMPADENTER) {
+            if (!ui.activateFocused()) close();
+            return;
+        }
+        super.onKeyPressed(keyCode, typedChar, modifiers);
     }
 
     @Override
@@ -456,28 +458,4 @@ final class GuideFolderScreen extends Screen {
         close();
     }
 
-    @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
-        graphics.centeredText(font, "Nested folders are saved in a separate versioned editor project.",
-            width / 2, 20, 0xFFFFFFFF);
-        graphics.text(font, "Use > for a destination; Ctrl+Shift+N new; arrows expand; Alt+Up/Down reorder.",
-            12, 34, 0xFFAAAAAA);
-        graphics.text(font, "Ctrl+Z/Y undo/redo; Ctrl+D duplicates; Delete removes; drag rows to move/reorder.",
-            12, 45, 0xFFAAAAAA);
-        graphics.text(font, "Destination: " + folderName(selectedFolder), width - 190, 34, 0xFFFFCC55);
-        for (int row = 0; row < rows.size() && row < Math.max(1, (height - 160) / 25); row++) {
-            GuideProjectStore.Row item = rows.get(row + offset);
-            if (item.id().equals(selectedNode)) {
-                int y = 51 + row * 25;
-                graphics.fill(10, y, Math.min(width - 10, 14 + Math.max(180, Math.min(360, width - 24))),
-                    y + 22, 0x403F6EA5);
-            }
-            if (dragging && dragSource != null) {
-                graphics.text(font, "Moving " + dragSource.type() + ": " + dragSource.name(),
-                    (int) dragX + 8, (int) dragY + 8, 0xFFFFFF55);
-            }
-        }
-        if (!status.isBlank()) graphics.centeredText(font, status, width / 2, height - 108, 0xFFFFCC55);
-    }
 }

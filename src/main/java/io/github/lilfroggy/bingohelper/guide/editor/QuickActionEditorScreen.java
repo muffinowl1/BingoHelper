@@ -2,29 +2,35 @@ package io.github.lilfroggy.bingohelper.guide.editor;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import gg.essential.elementa.ElementaVersion;
+import gg.essential.elementa.WindowScreen;
+import gg.essential.elementa.components.ScrollComponent;
+import gg.essential.elementa.components.UIContainer;
+import gg.essential.elementa.components.input.UITextInput;
+import gg.essential.elementa.constraints.PixelConstraint;
+import gg.essential.universal.UKeyboard;
 import io.github.lilfroggy.bingohelper.Client;
 import java.io.IOException;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.network.chat.Component;
 
-final class QuickActionEditorScreen extends Screen {
+final class QuickActionEditorScreen extends WindowScreen {
     private final Screen parent;
     private final JsonObject action;
     private final String fileName;
     private final Runnable onSaved;
-    private EditBox nameField;
-    private EditBox descriptionField;
-    private EditBox categoryField;
-    private EditBox tagsField;
+    private final GuideEditorUi ui;
+    private UITextInput nameField;
+    private UITextInput descriptionField;
+    private UITextInput categoryField;
+    private UITextInput tagsField;
     private int selected = -1;
     private int offset;
     private String status = "";
 
     QuickActionEditorScreen(Screen parent, JsonObject action, String fileName, Runnable onSaved) {
-        super(Component.literal("Edit Quick Action"));
+        super(ElementaVersion.V10, true, false);
+        ui = new GuideEditorUi(getWindow());
         this.parent = parent;
         this.action = action;
         this.fileName = fileName;
@@ -33,71 +39,79 @@ final class QuickActionEditorScreen extends Screen {
     }
 
     @Override
-    protected void init() {
-        int fieldWidth = Math.min(300, width - 32);
-        nameField = new EditBox(font, width / 2 - fieldWidth / 2, 40, fieldWidth, 20, Component.literal("Action name"));
-        nameField.setMaxLength(80);
-        nameField.setValue(action.get("name").getAsString());
-        addRenderableWidget(nameField);
-        descriptionField = new EditBox(font, width / 2 - fieldWidth / 2, 68, fieldWidth, 20,
-            Component.literal("Description"));
-        descriptionField.setMaxLength(256);
-        descriptionField.setValue(action.has("description") ? action.get("description").getAsString() : "");
-        addRenderableWidget(descriptionField);
-        categoryField = new EditBox(font, width / 2 - fieldWidth / 2, 96, fieldWidth, 20,
-            Component.literal("Category"));
-        categoryField.setMaxLength(48);
-        categoryField.setValue(action.has("category") ? action.get("category").getAsString() : "General");
-        addRenderableWidget(categoryField);
-        tagsField = new EditBox(font, width / 2 - fieldWidth / 2, 124, fieldWidth, 20,
-            Component.literal("Tags"));
-        tagsField.setMaxLength(256);
-        tagsField.setValue(tagsString());
-        addRenderableWidget(tagsField);
+    public void initScreen(int screenWidth, int screenHeight) {
+        super.initScreen(screenWidth, screenHeight);
+        buildUi();
+    }
 
-        int listX = 12, listY = 154;
-        int listWidth = Math.max(160, Math.min(260, width / 3));
-        int rowHeight = 25;
-        int visible = Math.max(1, (height - 222) / rowHeight);
-        for (int i = offset; i < Math.min(action.getAsJsonArray("steps").size(), offset + visible); i++) {
+    private void buildUi() {
+        ui.clear();
+        ui.panel(null, 0, 0, width, height, GuideEditorUi.BACKGROUND);
+        ui.text(null, 12, 10, width - 24, "EDIT QUICK ACTION", GuideEditorUi.TEXT);
+        ui.text(null, 12, 32, width - 24,
+            "Reusable sequence; inserted steps become independent editable copies.", GuideEditorUi.MUTED);
+        int fieldWidth = Math.max(120, Math.min(420, width - 32));
+        int fieldX = (width - fieldWidth) / 2;
+        nameField = ui.textInput(null, fieldX, 62, fieldWidth, 28, "Action name", action.get("name").getAsString());
+        descriptionField = ui.textInput(null, fieldX, 96, fieldWidth, 28, "Description",
+            action.has("description") ? action.get("description").getAsString() : "");
+        categoryField = ui.textInput(null, fieldX, 130, fieldWidth, 28, "Category",
+            action.has("category") ? action.get("category").getAsString() : "General");
+        tagsField = ui.textInput(null, fieldX, 164, fieldWidth, 28, "Tags, comma-separated", tagsString());
+        int listY = 204;
+        int listHeight = Math.max(60, height - 346);
+        ScrollComponent scroll = ui.scroll(null, 12, listY, width - 24, listHeight);
+        UIContainer content = new UIContainer();
+        content.setX(new PixelConstraint(0));
+        content.setY(new PixelConstraint(0));
+        content.setWidth(new PixelConstraint(width - 40));
+        content.setHeight(new PixelConstraint(Math.max(1, action.getAsJsonArray("steps").size() * 48)));
+        scroll.addChild(content);
+        for (int i = 0; i < action.getAsJsonArray("steps").size(); i++) {
             final int index = i;
             JsonObject step = action.getAsJsonArray("steps").get(i).getAsJsonObject();
             String type = step.has("type") ? step.get("type").getAsString() : "unknown";
             String instruction = step.has("instruction") ? step.get("instruction").getAsString() : "";
-            addRenderableWidget(Button.builder(Component.literal((i + 1) + ". " + type + " — " + shorten(instruction, 20)),
-                button -> { selected = index; rebuild(); }).bounds(listX, listY + (i - offset) * rowHeight, listWidth, 20).build());
+            ui.option(content, 2, i * 48, width - 50, 42,
+                (i + 1) + ". " + type, shorten(instruction, Math.max(20, width / 10)), () -> {
+                    if (!commitMetadata()) return;
+                    selected = index;
+                    buildUi();
+                });
         }
-        int y = height - 60;
-        addRenderableWidget(Button.builder(Component.literal("Add Step"), button ->
+        int columns = 3;
+        int buttonWidth = Math.max(60, (width - 32 - 12) / columns);
+        int buttonX = (width - (buttonWidth * columns + 12)) / 2;
+        int buttonY = height - 106;
+        ui.button(null, buttonX, buttonY, buttonWidth, 28, "Add Step", () -> {
+            if (!commitMetadata()) return;
             Client.MINECRAFT.setScreenAndShow(new GuideStepTypeScreen(this, type -> {
                 JsonObject step = type.createStep();
                 action.getAsJsonArray("steps").add(step);
                 selected = action.getAsJsonArray("steps").size() - 1;
                 Client.MINECRAFT.setScreenAndShow(new GuideStepEditorScreen(this, step, this::rebuild));
-            }))).bounds(12, y, 82, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Edit"), button -> edit())
-            .bounds(98, y, 52, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Duplicate"), button -> duplicate())
-            .bounds(154, y, 76, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Delete"), button -> delete())
-            .bounds(234, y, 58, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Up"), button -> move(-1))
-            .bounds(296, y, 42, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Down"), button -> move(1))
-            .bounds(342, y, 50, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Save Action"), button -> save())
-            .bounds(width - 178, height - 31, 86, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Cancel"), button -> Client.MINECRAFT.setScreenAndShow(parent))
-            .bounds(width - 86, height - 31, 78, 20).build());
+            }));
+        });
+        ui.button(null, buttonX + buttonWidth + 6, buttonY, buttonWidth, 28, "Edit", this::edit);
+        ui.button(null, buttonX + (buttonWidth + 6) * 2, buttonY, buttonWidth, 28, "Duplicate", this::duplicate);
+        ui.button(null, buttonX, buttonY + 34, buttonWidth, 28, "Delete", this::delete);
+        ui.button(null, buttonX + buttonWidth + 6, buttonY + 34, buttonWidth, 28, "Move Up", () -> move(-1));
+        ui.button(null, buttonX + (buttonWidth + 6) * 2, buttonY + 34, buttonWidth, 28, "Move Down", () -> move(1));
+        if (!status.isBlank()) ui.text(null, 12, height - 134, width - 24, status, GuideEditorUi.DANGER);
+        ui.button(null, 12, height - 32, buttonWidth, 26, "Save Action", this::save);
+        ui.button(null, width - buttonWidth - 12, height - 32, buttonWidth, 26, "Cancel",
+            () -> Client.MINECRAFT.setScreenAndShow(parent));
     }
 
     private void edit() {
+        if (!commitMetadata()) return;
         if (!hasSelection()) return;
         JsonObject step = action.getAsJsonArray("steps").get(selected).getAsJsonObject();
         Client.MINECRAFT.setScreenAndShow(new GuideStepEditorScreen(this, step, this::rebuild));
     }
 
     private void duplicate() {
+        if (!commitMetadata()) return;
         if (!hasSelection()) return;
         JsonArray steps = action.getAsJsonArray("steps");
         JsonArray copy = new JsonArray();
@@ -111,6 +125,7 @@ final class QuickActionEditorScreen extends Screen {
     }
 
     private void delete() {
+        if (!commitMetadata()) return;
         if (!hasSelection()) return;
         action.getAsJsonArray("steps").remove(selected);
         selected = Math.min(selected, action.getAsJsonArray("steps").size() - 1);
@@ -118,6 +133,7 @@ final class QuickActionEditorScreen extends Screen {
     }
 
     private void move(int direction) {
+        if (!commitMetadata()) return;
         int target = selected + direction;
         JsonArray steps = action.getAsJsonArray("steps");
         if (!hasSelection() || target < 0 || target >= steps.size()) return;
@@ -130,15 +146,10 @@ final class QuickActionEditorScreen extends Screen {
     }
 
     private void save() {
-        String name = nameField.getValue().trim();
+        if (!commitMetadata()) return;
+        String name = nameField.getText().trim();
         if (name.isBlank()) { status = "Enter an action name."; return; }
         if (action.getAsJsonArray("steps").isEmpty()) { status = "Add at least one step."; return; }
-        action.addProperty("name", name);
-        action.addProperty("description", descriptionField.getValue().trim());
-        action.addProperty("category", categoryField.getValue().trim().isBlank() ? "General" : categoryField.getValue().trim());
-        JsonArray tags = new JsonArray();
-        for (String tag : tagsField.getValue().split(",")) if (!tag.isBlank()) tags.add(tag.trim());
-        action.add("tags", tags);
         try {
             QuickActionStore.save(fileName, action);
             onSaved.run();
@@ -146,6 +157,25 @@ final class QuickActionEditorScreen extends Screen {
         } catch (IOException | IllegalArgumentException exception) {
             status = exception.getMessage() == null ? "Could not save the action." : exception.getMessage();
         }
+    }
+
+    private boolean commitMetadata() {
+        if (nameField == null || descriptionField == null || categoryField == null || tagsField == null) return true;
+        String name = nameField.getText().trim();
+        if (name.isBlank()) {
+            status = "Enter an action name.";
+            buildUi();
+            return false;
+        }
+        action.addProperty("name", name);
+        action.addProperty("description", descriptionField.getText().trim());
+        String category = categoryField.getText().trim();
+        action.addProperty("category", category.isBlank() ? "General" : category);
+        JsonArray tags = new JsonArray();
+        for (String tag : tagsField.getText().split(",")) if (!tag.isBlank()) tags.add(tag.trim());
+        action.add("tags", tags);
+        status = "";
+        return true;
     }
 
     private boolean hasSelection() {
@@ -160,8 +190,7 @@ final class QuickActionEditorScreen extends Screen {
     }
 
     private void rebuild() {
-        clearWidgets();
-        init();
+        buildUi();
     }
 
     private static String shorten(String value, int limit) {
@@ -170,28 +199,24 @@ final class QuickActionEditorScreen extends Screen {
     }
 
     @Override
-    public boolean mouseScrolled(double x, double y, double scrollX, double scrollY) {
-        int visible = Math.max(1, (height - 222) / 25);
-        int max = Math.max(0, action.getAsJsonArray("steps").size() - visible);
-        int next = Math.max(0, Math.min(max, offset - (int) Math.signum(scrollY)));
-        if (next != offset) { offset = next; rebuild(); }
-        return true;
-    }
-
-    @Override
     public void onClose() {
         Client.MINECRAFT.setScreenAndShow(parent);
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
-        graphics.centeredText(font, "Reusable sequence — copies insert as ordinary editable steps", width / 2, 18, 0xFFFFFFFF);
-        graphics.text(font, "Name", width / 2 - Math.min(300, width - 32) / 2, 29, 0xFFCCCCCC);
-        graphics.text(font, "Description", width / 2 - Math.min(300, width - 32) / 2, 57, 0xFFCCCCCC);
-        graphics.text(font, "Category", width / 2 - Math.min(300, width - 32) / 2, 85, 0xFFCCCCCC);
-        graphics.text(font, "Tags (comma-separated)", width / 2 - Math.min(300, width - 32) / 2, 113, 0xFFCCCCCC);
-        graphics.text(font, "Placeholders: ${item}, ${enchantment}, etc.", 12, 145, 0xFFAAAAAA);
-        if (!status.isBlank()) graphics.centeredText(font, status, width / 2, height - 70, 0xFFFF7777);
+    public void onKeyPressed(int keyCode, char typedChar, UKeyboard.Modifiers modifiers) {
+        if (keyCode == InputConstants.KEY_ESCAPE) {
+            Client.MINECRAFT.setScreenAndShow(parent);
+            return;
+        }
+        if (keyCode == InputConstants.KEY_TAB) {
+            ui.focusNext(Client.MINECRAFT.hasShiftDown());
+            return;
+        }
+        if (keyCode == InputConstants.KEY_RETURN || keyCode == InputConstants.KEY_NUMPADENTER) {
+            if (!ui.activateFocused()) save();
+            return;
+        }
+        super.onKeyPressed(keyCode, typedChar, modifiers);
     }
 }

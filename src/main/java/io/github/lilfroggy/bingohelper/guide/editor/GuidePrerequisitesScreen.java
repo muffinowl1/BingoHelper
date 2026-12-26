@@ -2,23 +2,25 @@ package io.github.lilfroggy.bingohelper.guide.editor;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import gg.essential.elementa.ElementaVersion;
+import gg.essential.elementa.WindowScreen;
+import gg.essential.elementa.components.ScrollComponent;
+import gg.essential.elementa.components.UIContainer;
+import gg.essential.elementa.constraints.PixelConstraint;
+import gg.essential.universal.UKeyboard;
 import io.github.lilfroggy.bingohelper.Client;
-import java.util.ArrayList;
-import java.util.List;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.Button;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.MouseButtonEvent;
-import net.minecraft.network.chat.Component;
 
-final class GuidePrerequisitesScreen extends Screen {
+final class GuidePrerequisitesScreen extends WindowScreen {
     private final Screen parent;
     private final JsonObject step;
+    private final GuideEditorUi ui;
     private int selected = -1;
-    private int offset;
 
     GuidePrerequisitesScreen(Screen parent, JsonObject step) {
-        super(Component.literal("Prerequisite steps"));
+        super(ElementaVersion.V10, true, false);
+        ui = new GuideEditorUi(getWindow());
         this.parent = parent;
         this.step = step;
         if (prerequisites().size() > 0) selected = 0;
@@ -30,20 +32,54 @@ final class GuidePrerequisitesScreen extends Screen {
     }
 
     @Override
-    protected void init() {
-        addRenderableWidget(Button.builder(Component.literal("Add prerequisite"), button ->
-            Client.MINECRAFT.setScreenAndShow(new GuideStepTypeScreen(this, this::addStep)))
-            .bounds(12, height - 31, 120, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Edit"), button -> edit())
-            .bounds(138, height - 31, 55, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Remove"), button -> remove())
-            .bounds(199, height - 31, 68, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Up"), button -> move(-1))
-            .bounds(273, height - 31, 46, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Down"), button -> move(1))
-            .bounds(325, height - 31, 54, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Done"), button -> finish())
-            .bounds(width - 104, height - 31, 96, 20).build());
+    public void initScreen(int screenWidth, int screenHeight) {
+        super.initScreen(screenWidth, screenHeight);
+        buildUi();
+    }
+
+    private void buildUi() {
+        ui.clear();
+        ui.panel(null, 0, 0, width, height, GuideEditorUi.BACKGROUND);
+        ui.text(null, 14, 14, width - 28, "PREREQUISITE STEPS", GuideEditorUi.TEXT);
+        ui.text(null, 14, 38, width - 28,
+            "Nested steps must complete before this step becomes available.", GuideEditorUi.MUTED);
+        int contentWidth = Math.max(100, Math.min(620, width - 32));
+        int x = (width - contentWidth) / 2;
+        int listHeight = Math.max(60, height - 108);
+        ScrollComponent scroll = ui.scroll(null, x, 66, contentWidth, listHeight);
+        UIContainer content = new UIContainer();
+        content.setX(new PixelConstraint(0));
+        content.setY(new PixelConstraint(0));
+        content.setWidth(new PixelConstraint(contentWidth - 16));
+        content.setHeight(new PixelConstraint(Math.max(1, prerequisites().size() * 52)));
+        scroll.addChild(content);
+        for (int i = 0; i < prerequisites().size(); i++) {
+            int index = i;
+            JsonObject item = prerequisites().get(i).getAsJsonObject();
+            String type = item.has("type") ? item.get("type").getAsString() : "unknown";
+            GuideStepType definition = GuideStepType.fromId(type);
+            String label = definition == null ? type : definition.label;
+            String instruction = item.has("instruction") ? item.get("instruction").getAsString() : "";
+            ui.option(content, 2, i * 52, contentWidth - 34, 46,
+                (i + 1) + ". " + label,
+                instruction.isBlank() ? "No instruction text yet." : instruction.replace('\n', ' '),
+                () -> { selected = index; buildUi(); });
+        }
+        if (prerequisites().isEmpty()) ui.text(null, x, 74, contentWidth,
+            "No prerequisite steps have been added.", GuideEditorUi.MUTED);
+        int buttonWidth = Math.max(54, (width - 32 - 24) / 5);
+        int buttonX = (width - (buttonWidth * 5 + 24)) / 2;
+        int y = height - 34;
+        ui.button(null, buttonX, y, buttonWidth, 26, "Add", this::addStepType);
+        ui.button(null, buttonX + buttonWidth + 6, y, buttonWidth, 26, "Edit", this::edit);
+        ui.button(null, buttonX + (buttonWidth + 6) * 2, y, buttonWidth, 26, "Remove", this::remove);
+        ui.button(null, buttonX + (buttonWidth + 6) * 3, y, buttonWidth, 26, "Up", () -> move(-1));
+        ui.button(null, buttonX + (buttonWidth + 6) * 4, y, buttonWidth, 26, "Down", () -> move(1));
+        ui.button(null, width - 92, 12, 80, 26, "Done", this::finish);
+    }
+
+    private void addStepType() {
+        Client.MINECRAFT.setScreenAndShow(new GuideStepTypeScreen(this, this::addStep));
     }
 
     private void addStep(GuideStepType type) {
@@ -56,14 +92,14 @@ final class GuidePrerequisitesScreen extends Screen {
         }
         step.add("prerequisites", result);
         selected = index;
-        rebuild();
+        buildUi();
         Client.MINECRAFT.setScreenAndShow(this);
     }
 
     private void edit() {
         if (!validSelection()) return;
         JsonObject nested = prerequisites().get(selected).getAsJsonObject();
-        Client.MINECRAFT.setScreenAndShow(new GuideStepEditorScreen(this, nested, this::rebuild));
+        Client.MINECRAFT.setScreenAndShow(new GuideStepEditorScreen(this, nested, this::buildUi));
     }
 
     private void remove() {
@@ -71,14 +107,13 @@ final class GuidePrerequisitesScreen extends Screen {
         prerequisites().remove(selected);
         if (prerequisites().size() == 0) step.remove("prerequisites");
         selected = prerequisites().size() == 0 ? -1 : Math.min(selected, prerequisites().size() - 1);
-        rebuild();
+        buildUi();
     }
 
     private void move(int delta) {
-        if (!validSelection()) return;
         int target = selected + delta;
-        if (target < 0 || target >= prerequisites().size()) return;
         JsonArray old = prerequisites();
+        if (!validSelection() || target < 0 || target >= old.size()) return;
         JsonObject moving = old.get(selected).getAsJsonObject();
         JsonArray reordered = new JsonArray();
         for (int i = 0; i < old.size(); i++) {
@@ -89,13 +124,14 @@ final class GuidePrerequisitesScreen extends Screen {
         if (target >= reordered.size()) reordered.add(moving);
         step.add("prerequisites", reordered);
         selected = target;
-        rebuild();
+        buildUi();
     }
 
     private void finish() {
         if (prerequisites().size() == 0) step.remove("prerequisites");
         Client.MINECRAFT.setScreenAndShow(parent);
         if (parent instanceof GuideAdvancedScreen advanced) advanced.rebuild();
+        else if (parent instanceof GuideEditorScreen editor) editor.rebuild();
     }
 
     @Override
@@ -107,50 +143,32 @@ final class GuidePrerequisitesScreen extends Screen {
         return selected >= 0 && selected < prerequisites().size();
     }
 
-    private void rebuild() {
-        clearWidgets();
-        init();
-    }
-
     @Override
-    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        int visible = Math.max(1, (height - 110) / 32);
-        if (event.button() == 0 && event.x() >= width / 4 && event.x() <= width * 3 / 4 &&
-            event.y() >= 62 && event.y() < 62 + visible * 32) {
-            int index = (int) ((event.y() - 62) / 32) + offset;
-            if (index >= 0 && index < prerequisites().size()) {
-                selected = index;
-                rebuild();
-                return true;
-            }
+    public void onKeyPressed(int keyCode, char typedChar, UKeyboard.Modifiers modifiers) {
+        if (keyCode == InputConstants.KEY_ESCAPE) {
+            finish();
+            return;
         }
-        return super.mouseClicked(event, doubleClick);
-    }
-
-    @Override
-    public boolean mouseScrolled(double x, double y, double scrollX, double scrollY) {
-        int visible = Math.max(1, (height - 110) / 32);
-        offset = Math.max(0, Math.min(offset - (int) Math.signum(scrollY),
-            Math.max(0, prerequisites().size() - visible)));
-        return true;
-    }
-
-    @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
-        graphics.centeredText(font, "Nested steps that must complete first", width / 2, 24, 0xFFFFFFFF);
-        int visible = Math.max(1, (height - 110) / 32);
-        for (int i = 0; i < visible && i + offset < prerequisites().size(); i++) {
-            int index = i + offset;
-            JsonObject item = prerequisites().get(index).getAsJsonObject();
-            int x = width / 4;
-            int y = 62 + i * 32;
-            graphics.fill(x, y, width * 3 / 4, y + 28, index == selected ? 0xFF496C9D : 0xFF282828);
-            String type = item.has("type") ? item.get("type").getAsString() : "unknown";
-            GuideStepType definition = GuideStepType.fromId(type);
-            String label = definition == null ? type : definition.label;
-            String instruction = item.has("instruction") ? item.get("instruction").getAsString() : "";
-            graphics.text(font, (index + 1) + ". " + label + " — " + instruction.replace('\n', ' '), x + 7, y + 9, 0xFFFFFFFF);
+        if (keyCode == InputConstants.KEY_TAB) {
+            ui.focusNext(Client.MINECRAFT.hasShiftDown());
+            return;
         }
+        if (keyCode == InputConstants.KEY_UP) {
+            move(-1);
+            return;
+        }
+        if (keyCode == InputConstants.KEY_DOWN) {
+            move(1);
+            return;
+        }
+        if (keyCode == InputConstants.KEY_DELETE) {
+            remove();
+            return;
+        }
+        if (keyCode == InputConstants.KEY_RETURN || keyCode == InputConstants.KEY_NUMPADENTER) {
+            if (!ui.activateFocused()) edit();
+            return;
+        }
+        super.onKeyPressed(keyCode, typedChar, modifiers);
     }
 }

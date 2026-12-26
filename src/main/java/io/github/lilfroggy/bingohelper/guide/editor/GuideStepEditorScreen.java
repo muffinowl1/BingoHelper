@@ -4,6 +4,13 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
+import gg.essential.elementa.ElementaVersion;
+import gg.essential.elementa.WindowScreen;
+import gg.essential.elementa.components.ScrollComponent;
+import gg.essential.elementa.components.UIContainer;
+import gg.essential.elementa.components.input.UITextInput;
+import gg.essential.elementa.constraints.PixelConstraint;
+import gg.essential.universal.UKeyboard;
 import io.github.lilfroggy.bingohelper.Client;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -11,13 +18,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.network.chat.Component;
 
-final class GuideStepEditorScreen extends Screen {
+final class GuideStepEditorScreen extends WindowScreen {
     private final GuideEditorScreen parent;
     private final Screen parentScreen;
     private final GuideDraft draft;
@@ -25,13 +29,14 @@ final class GuideStepEditorScreen extends Screen {
     private final JsonObject step;
     private final List<Field> fields;
     private final Runnable afterSave;
-    private final Map<String, EditBox> inputs = new LinkedHashMap<>();
+    private final GuideEditorUi ui;
+    private final Map<String, UITextInput> inputs = new LinkedHashMap<>();
     private final Set<String> unreadableFields = new HashSet<>();
     private String status = "";
-    private int scroll;
 
     GuideStepEditorScreen(GuideEditorScreen parent, GuideDraft draft, int stepIndex) {
-        super(Component.literal("Edit Guide Step"));
+        super(ElementaVersion.V10, true, false);
+        this.ui = new GuideEditorUi(getWindow());
         this.parent = parent;
         this.parentScreen = parent;
         this.draft = draft;
@@ -42,7 +47,8 @@ final class GuideStepEditorScreen extends Screen {
     }
 
     GuideStepEditorScreen(Screen parent, JsonObject step, Runnable afterSave) {
-        super(Component.literal("Edit prerequisite step"));
+        super(ElementaVersion.V10, true, false);
+        this.ui = new GuideEditorUi(getWindow());
         this.parent = null;
         this.parentScreen = parent;
         this.draft = null;
@@ -53,53 +59,77 @@ final class GuideStepEditorScreen extends Screen {
     }
 
     @Override
-    protected void init() {
+    public void initScreen(int screenWidth, int screenHeight) {
+        super.initScreen(screenWidth, screenHeight);
+        buildUi();
+    }
+
+    private void buildUi() {
+        ui.clear();
         inputs.clear();
         unreadableFields.clear();
-        int fieldWidth = Math.max(100, Math.min(390, width - 190));
-        int labelX = Math.max(24, width / 2 - fieldWidth / 2);
-        int inputX = labelX;
-        int inputY = 76;
-        int rowHeight = 48;
-        int visible = Math.max(1, (height - 150) / rowHeight);
-        int end = Math.min(fields.size(), scroll + visible);
-        for (int i = scroll; i < end; i++) {
+        ui.panel(null, 0, 0, width, height, GuideEditorUi.BACKGROUND);
+        int fieldWidth = Math.max(100, Math.min(520, width - 32));
+        int inputX = Math.max(16, (width - fieldWidth) / 2);
+        int footerY = height - 34;
+        int viewportHeight = Math.max(60, footerY - 112);
+        ScrollComponent fieldScroll = ui.scroll(null, inputX, 76, fieldWidth, viewportHeight);
+        UIContainer fieldContent = new UIContainer();
+        fieldContent.setX(new PixelConstraint(0));
+        fieldContent.setY(new PixelConstraint(0));
+        fieldContent.setWidth(new PixelConstraint(fieldWidth - 16));
+        fieldContent.setHeight(new PixelConstraint(Math.max(1, fields.size() * 58)));
+        fieldScroll.addChild(fieldContent);
+        for (int i = 0; i < fields.size(); i++) {
             Field field = fields.get(i);
-            int rowY = inputY + (i - scroll) * rowHeight;
+            int rowY = i * 58;
+            ui.text(fieldContent, 8, rowY, fieldWidth - 32, field.label, GuideEditorUi.MUTED);
             if (field.kind == Kind.BOOLEAN) {
                 boolean value = step.has(field.key) && step.get(field.key).getAsBoolean();
-                addRenderableWidget(Button.builder(Component.literal(field.label + ": " + (value ? "On" : "Off")), button -> {
-                    step.addProperty(field.key, !step.has(field.key) || !step.get(field.key).getAsBoolean());
-                    rebuild();
-                }).bounds(inputX, rowY + 16, fieldWidth, 20).build());
+                ui.button(fieldContent, 8, rowY + 22, Math.min(180, fieldWidth - 32), 28,
+                    value ? "On" : "Off", () -> {
+                        if (!commit()) return;
+                        step.addProperty(field.key, !step.has(field.key) || !step.get(field.key).getAsBoolean());
+                        buildUi();
+                    });
             } else {
-                EditBox input = new EditBox(font, inputX, rowY + 16, fieldWidth, 20, Component.literal(field.label));
-                input.setMaxLength(2048);
-                input.setValue(display(field));
+                UITextInput input = ui.textInput(fieldContent, 8, rowY + 22,
+                    fieldWidth - 32, 28, field.label, display(field));
                 inputs.put(field.key, input);
-                addRenderableWidget(input);
             }
         }
         if (!unreadableFields.isEmpty()) {
             status = "Unexpected saved field format; unchanged values will be preserved.";
         }
 
-        int bottomY = height - 31;
         boolean compact = width < 480;
-        addRenderableWidget(Button.builder(Component.literal("Waypoint…"), button -> {
-            if (commit()) Client.MINECRAFT.setScreenAndShow(new GuideWaypointScreen(this, step, stepIndex));
-        }).bounds(8, bottomY, compact ? 64 : 92, 20).build());
-        addRenderableWidget(Button.builder(Component.literal(compact ? "Advanced" : "Advanced…"), button -> {
-            if (commit()) Client.MINECRAFT.setScreenAndShow(new GuideAdvancedScreen(this, step));
-        }).bounds(compact ? 76 : 106, bottomY, compact ? 64 : 96, 20).build());
+        int buttonHeight = 26;
+        int buttonY = footerY;
+        ui.text(null, 12, 12, width - 24, "EDIT STEP  ·  " + (stepIndex < 0 ? "Prerequisite" : stepIndex + 1),
+            GuideEditorUi.TEXT);
+        ui.text(null, 12, 36, width - 24,
+            "Use commas for lists; use ID=value pairs separated by semicolons for maps.",
+            GuideEditorUi.MUTED);
+        if (!status.isBlank()) ui.text(null, 12, height - 58, width - 24, status, GuideEditorUi.DANGER);
+        int waypointWidth = compact ? 64 : 92;
+        int advancedWidth = compact ? 64 : 96;
+        ui.button(null, 8, buttonY, waypointWidth, buttonHeight, "Waypoint",
+            () -> {
+                if (commit()) Client.MINECRAFT.setScreenAndShow(new GuideWaypointScreen(this, step, stepIndex));
+            });
+        ui.button(null, compact ? 76 : 106, buttonY, advancedWidth, buttonHeight,
+            compact ? "Advanced" : "Advanced…", () -> {
+                if (commit()) Client.MINECRAFT.setScreenAndShow(new GuideAdvancedScreen(this, step));
+            });
         if (step.has("type") && (step.get("type").getAsString().equals("enchant") ||
             step.get("type").getAsString().equals("reforge"))) {
-            addRenderableWidget(Button.builder(Component.literal(compact ? "Items" : "Item requirements…"), button -> {
-                if (commit()) Client.MINECRAFT.setScreenAndShow(new GuideItemRequirementScreen(this, step));
-            }).bounds(compact ? 144 : 206, bottomY, compact ? 64 : 124, 20).build());
+            ui.button(null, compact ? 144 : 206, buttonY, compact ? 64 : 124, buttonHeight,
+                compact ? "Items" : "Item requirements…", () -> {
+                    if (commit()) Client.MINECRAFT.setScreenAndShow(new GuideItemRequirementScreen(this, step));
+                });
         }
-        addRenderableWidget(Button.builder(Component.literal("Done"), button -> finish())
-            .bounds(width - (compact ? 80 : 104), bottomY, compact ? 72 : 96, 20).build());
+        ui.button(null, width - (compact ? 80 : 104), buttonY, compact ? 72 : 96, buttonHeight,
+            "Done", this::finish);
     }
 
     private List<Field> createFields() {
@@ -164,9 +194,9 @@ final class GuideStepEditorScreen extends Screen {
     private boolean commit() {
         try {
             for (Field field : fields) {
-                EditBox input = inputs.get(field.key);
+                UITextInput input = inputs.get(field.key);
                 if (input == null) continue;
-                String value = input.getValue().trim();
+                String value = input.getText().trim();
                 JsonElement original = step.get(field.key);
                 if (unreadableFields.contains(field.key) && original != null && value.equals(original.toString())) continue;
                 if (value.isEmpty() && field.optional) {
@@ -179,6 +209,7 @@ final class GuideStepEditorScreen extends Screen {
             return true;
         } catch (IllegalArgumentException exception) {
             status = exception.getMessage();
+            buildUi();
             return false;
         }
     }
@@ -251,8 +282,7 @@ final class GuideStepEditorScreen extends Screen {
     }
 
     void rebuild() {
-        clearWidgets();
-        init();
+        buildUi();
     }
 
     void waypointRemoved(int index) {
@@ -287,30 +317,20 @@ final class GuideStepEditorScreen extends Screen {
     }
 
     @Override
-    public boolean mouseScrolled(double x, double y, double scrollX, double scrollY) {
-        int visible = Math.max(1, (height - 150) / 48);
-        int max = Math.max(0, fields.size() - visible);
-        int next = Math.max(0, Math.min(max, scroll - (int) Math.signum(scrollY)));
-        if (next != scroll && commit()) {
-            scroll = next;
-            clearWidgets();
-            init();
+    public void onKeyPressed(int keyCode, char typedChar, UKeyboard.Modifiers modifiers) {
+        if (keyCode == InputConstants.KEY_ESCAPE) {
+            finish();
+            return;
         }
-        return true;
-    }
-
-    @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
-        graphics.centeredText(font, "Edit Step " + (stepIndex + 1), width / 2, 26, 0xFFFFFFFF);
-        graphics.centeredText(font, "Use commas for lists; use ID=value pairs separated by semicolons for maps.",
-            width / 2, 45, 0xFFAAAAAA);
-        for (int i = scroll; i < Math.min(fields.size(), scroll + Math.max(1, (height - 150) / 48)); i++) {
-            Field field = fields.get(i);
-            graphics.text(font, field.label, Math.max(24, width / 2 - Math.min(390, width - 190) / 2),
-                76 + (i - scroll) * 48, 0xFFE0E0E0);
+        if (keyCode == InputConstants.KEY_TAB) {
+            ui.focusNext(Client.MINECRAFT.hasShiftDown());
+            return;
         }
-        if (!status.isBlank()) graphics.centeredText(font, status, width / 2, height - 52, 0xFFFF7777);
+        if (keyCode == InputConstants.KEY_RETURN || keyCode == InputConstants.KEY_NUMPADENTER) {
+            if (!ui.activateFocused()) finish();
+            return;
+        }
+        super.onKeyPressed(keyCode, typedChar, modifiers);
     }
 
     private enum Kind { STRING, INTEGER, NUMBER, BOOLEAN, STRING_LIST, INTEGER_MAP, LIST_MAP }

@@ -1,6 +1,13 @@
 package io.github.lilfroggy.bingohelper.guide.editor;
 
 import com.google.gson.JsonObject;
+import gg.essential.elementa.ElementaVersion;
+import gg.essential.elementa.WindowScreen;
+import gg.essential.elementa.components.ScrollComponent;
+import gg.essential.elementa.components.UIContainer;
+import gg.essential.elementa.components.input.UITextInput;
+import gg.essential.elementa.constraints.PixelConstraint;
+import gg.essential.universal.UKeyboard;
 import io.github.lilfroggy.bingohelper.Client;
 import io.github.lilfroggy.bingohelper.util.ClipboardUtils;
 import java.io.IOException;
@@ -9,102 +16,109 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.Locale;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.KeyEvent;
-import net.minecraft.network.chat.Component;
 
-final class QuickActionScreen extends Screen {
+final class QuickActionScreen extends WindowScreen {
     private final GuideEditorScreen editor;
     private List<Path> actions = List.of();
     private List<Integer> visibleActions = List.of();
-    private EditBox searchField;
+    private final GuideEditorUi ui;
+    private UITextInput searchField;
     private String search = "";
     private int selected = -1;
     private int offset;
     private String status = "";
 
     QuickActionScreen(GuideEditorScreen editor) {
-        super(Component.literal("BingoHelper Quick Actions"));
+        super(ElementaVersion.V10, true, false);
+        ui = new GuideEditorUi(getWindow());
         this.editor = editor;
         refresh();
     }
 
     @Override
-    protected void init() {
-        addRenderableWidget(Button.builder(Component.literal("Library"), button ->
-            Client.MINECRAFT.setScreenAndShow(new GuideLibraryScreen(this, editor)))
-            .bounds(12, 8, 72, 20).build());
+    public void initScreen(int screenWidth, int screenHeight) {
+        super.initScreen(screenWidth, screenHeight);
+        buildUi();
+    }
+
+    private void buildUi() {
+        ui.clear();
+        ui.panel(null, 0, 0, width, height, GuideEditorUi.BACKGROUND);
+        ui.text(null, 14, 12, width - 28, "QUICK ACTIONS", GuideEditorUi.TEXT);
+        boolean compact = width < 500;
+        if (!compact) ui.text(null, 14, 36, width - 28,
+            "Reusable, ordered sequences of ordinary guide steps.", GuideEditorUi.MUTED);
+        int navWidth = width < 500 ? 58 : 78;
+        int right = width - 12;
+        int navY = compact ? 38 : 10;
+        ui.button(null, right - navWidth, navY, navWidth, 26, "Places",
+            () -> Client.MINECRAFT.setScreenAndShow(new PlaceScreen(this, editor)));
+        right -= navWidth + 6;
         if (editor != null && editor.project() != null) {
-            addRenderableWidget(Button.builder(Component.literal("Folders"), button ->
-                Client.MINECRAFT.setScreenAndShow(new GuideFolderScreen(this, editor, editor.project())))
-                .bounds(width - 164, 8, 72, 20).build());
+            ui.button(null, right - navWidth, navY, navWidth, 26, "Folders",
+                () -> Client.MINECRAFT.setScreenAndShow(new GuideFolderScreen(this, editor, editor.project())));
+            right -= navWidth + 6;
         }
-        addRenderableWidget(Button.builder(Component.literal("Places"), button ->
-            Client.MINECRAFT.setScreenAndShow(new PlaceScreen(this, editor)))
-            .bounds(width - 82, 8, 74, 20).build());
-        int listWidth = Math.max(180, Math.min(340, width - 24));
-        searchField = new EditBox(font, 12, 50, listWidth, 20, Component.literal("Search actions"));
-        searchField.setMaxLength(120);
-        searchField.setValue(search);
-        searchField.setResponder(value -> {
-            search = value;
-            offset = 0;
-            rebuild();
-        });
-        addRenderableWidget(searchField);
-        setInitialFocus(searchField);
+        ui.button(null, right - navWidth, navY, navWidth, 26, "Library",
+            () -> Client.MINECRAFT.setScreenAndShow(new GuideLibraryScreen(this, editor)));
+        int searchWidth = Math.max(100, Math.min(380, width - 24));
+        int searchY = compact ? 70 : 66;
+        searchField = ui.textInput(null, 12, searchY, searchWidth, 28,
+            "Search actions by name, tags or content", search);
+        ui.focusComponent(searchField);
         visibleActions = filterActions();
-        int listX = 12, listY = 78;
-        int rowHeight = 27;
-        int visible = Math.max(1, (height - 173) / rowHeight);
-        for (int i = offset; i < Math.min(visibleActions.size(), offset + visible); i++) {
-            final int index = visibleActions.get(i);
+        int listY = searchY + 36;
+        int listHeight = Math.max(60, height - (listY + 148));
+        ScrollComponent scroll = ui.scroll(null, 12, listY, width - 24, listHeight);
+        UIContainer content = new UIContainer();
+        content.setX(new PixelConstraint(0));
+        content.setY(new PixelConstraint(0));
+        content.setWidth(new PixelConstraint(width - 40));
+        content.setHeight(new PixelConstraint(Math.max(1, visibleActions.size() * 54)));
+        scroll.addChild(content);
+        for (int row = 0; row < visibleActions.size(); row++) {
+            final int index = visibleActions.get(row);
             try {
-                JsonObject action = QuickActionStore.load(actions.get(i));
+                JsonObject action = QuickActionStore.load(actions.get(index));
                 String name = action.get("name").getAsString();
                 String description = action.has("description") ? action.get("description").getAsString() : "";
                 String category = action.has("category") ? action.get("category").getAsString() : "General";
                 int stepCount = action.getAsJsonArray("steps").size();
-                addRenderableWidget(Button.builder(Component.literal("[" + category + "] " + name + "  ·  " + stepCount + " steps" +
-                    (description.isBlank() ? "" : "  —  " + shorten(description, 24))), button -> {
+                ui.option(content, 2, row * 54, width - 50, 48,
+                    "[" + category + "] " + name + "  ·  " + stepCount + " steps",
+                    description.isBlank() ? "Select to manage this sequence." : shorten(description, Math.max(24, width / 10)),
+                    () -> {
                     selected = index;
-                    rebuild();
-                }).bounds(listX, listY + (i - offset) * rowHeight, listWidth, 22).build());
+                    buildUi();
+                });
             } catch (IOException | RuntimeException exception) {
-                addRenderableWidget(Button.builder(Component.literal(actions.get(i).getFileName() + "  (invalid)"),
-                    button -> { selected = index; status = "This action file is invalid and cannot be used."; rebuild(); })
-                    .bounds(listX, listY + (i - offset) * rowHeight, listWidth, 22).build());
+                ui.button(content, 2, row * 54, width - 50, 48,
+                    actions.get(index).getFileName() + " (invalid)", () -> {
+                        selected = index;
+                        status = "This action file is invalid and cannot be used.";
+                        buildUi();
+                    });
             }
         }
-
-        int buttonsY = height - 84;
-        int x = 12;
-        x = button("New", x, buttonsY, 48, this::create);
-        x = button("Edit", x, buttonsY, 48, this::edit);
-        button("Duplicate", x, buttonsY, 72, this::duplicate);
-        x = 12;
-        x = button("Delete", x, buttonsY + 25, 54, this::delete);
-        x = button("Export", x, buttonsY + 25, 54, this::export);
-        x = button("Import", x, buttonsY + 25, 54, this::importAction);
-        if (editor != null) {
-            addRenderableWidget(Button.builder(Component.literal("Save Selected as Action"), button -> createFromSelection())
-                .bounds(x, buttonsY + 25, Math.min(132, width - x - 8), 20).build());
+        if (visibleActions.isEmpty()) ui.text(null, 16, listY + 8, width - 32,
+            "No matching saved actions.", GuideEditorUi.MUTED);
+        if (!status.isBlank()) ui.text(null, 12, height - 136, width - 24, status,
+            status.startsWith("Could not") ? GuideEditorUi.DANGER : GuideEditorUi.GOOD);
+        int columns = 3;
+        int buttonWidth = Math.max(64, (width - 32 - 12) / columns);
+        int x = (width - (buttonWidth * columns + 12)) / 2;
+        int y = height - 108;
+        String[] labels = {"New", "Edit", "Duplicate", "Delete", "Export", "Import",
+            "Save Selected as Action", "Insert Selected", "Done"};
+        Runnable[] actions = {this::create, this::edit, this::duplicate, this::delete, this::export,
+            this::importAction, this::createFromSelection, this::insert, () -> Client.MINECRAFT.setScreenAndShow(editor)};
+        for (int i = 0; i < labels.length; i++) {
+            if ((i == 6 || i == 7) && editor == null) continue;
+            ui.button(null, x + (i % columns) * (buttonWidth + 6), y + (i / columns) * 32,
+                buttonWidth, 28, labels[i], actions[i]);
         }
-        if (editor != null) {
-            addRenderableWidget(Button.builder(Component.literal("Insert Selected"), button -> insert())
-                .bounds(12, height - 32, 112, 20).build());
-        }
-        addRenderableWidget(Button.builder(Component.literal("Done"), button -> Client.MINECRAFT.setScreenAndShow(editor))
-            .bounds(width - 86, height - 32, 78, 20).build());
-    }
-
-    private int button(String label, int x, int y, int width, Runnable action) {
-        addRenderableWidget(Button.builder(Component.literal(label), button -> action.run())
-            .bounds(x, y, width, 20).build());
-        return x + width + 4;
     }
 
     private void create() {
@@ -269,46 +283,45 @@ final class QuickActionScreen extends Screen {
     }
 
     private void rebuild() {
-        clearWidgets();
-        init();
+        buildUi();
     }
 
     @Override
-    public boolean mouseScrolled(double x, double y, double scrollX, double scrollY) {
-        int visible = Math.max(1, (height - 173) / 27);
-        offset = Math.max(0, Math.min(Math.max(0, visibleActions.size() - visible),
-            offset - (int) Math.signum(scrollY)));
-        rebuild();
-        return true;
-    }
-
-    @Override
-    public boolean keyPressed(KeyEvent event) {
-        if (Client.MINECRAFT.hasControlDown() &&
-            event.key() == com.mojang.blaze3d.platform.InputConstants.getKey("key.keyboard.enter").getValue()) {
+    public void onKeyPressed(int keyCode, char typedChar, UKeyboard.Modifiers modifiers) {
+        if (Client.MINECRAFT.hasControlDown() && keyCode == InputConstants.KEY_RETURN) {
             insert();
-            return true;
+            return;
         }
-        if (Client.MINECRAFT.hasControlDown() && event.key() == com.mojang.blaze3d.platform.InputConstants.KEY_F) {
-            setInitialFocus(searchField);
-            return true;
+        if (Client.MINECRAFT.hasControlDown() && keyCode == InputConstants.KEY_F) {
+            ui.focusComponent(searchField);
+            return;
         }
-        return super.keyPressed(event);
+        if (keyCode == InputConstants.KEY_ESCAPE) {
+            Client.MINECRAFT.setScreenAndShow(editor);
+            return;
+        }
+        if (keyCode == InputConstants.KEY_TAB) {
+            ui.focusNext(Client.MINECRAFT.hasShiftDown());
+            return;
+        }
+        if (keyCode == InputConstants.KEY_RETURN || keyCode == InputConstants.KEY_NUMPADENTER) {
+            if (!ui.activateFocused()) insert();
+            return;
+        }
+        String oldSearch = searchField == null ? "" : searchField.getText();
+        super.onKeyPressed(keyCode, typedChar, modifiers);
+        String nextSearch = searchField == null ? "" : searchField.getText();
+        if (!oldSearch.equals(nextSearch)) {
+            search = nextSearch;
+            offset = 0;
+            buildUi();
+            ui.focusComponent(searchField);
+        }
     }
 
     @Override
     public void onClose() {
         Client.MINECRAFT.setScreenAndShow(editor);
-    }
-
-    @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
-        graphics.centeredText(font, "Quick Actions — reusable, ordered sequences of normal guide steps",
-            width / 2, 26, 0xFFFFFFFF);
-        graphics.text(font, "Search saved steps/actions · Ctrl+Enter inserts the selected action.",
-            12, 40, 0xFFAAAAAA);
-        if (!status.isBlank()) graphics.text(font, status, 12, height - 78, 0xFFFFCC55);
     }
 
     private static String shorten(String text, int limit) {

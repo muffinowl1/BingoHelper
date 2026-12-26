@@ -6,30 +6,53 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 
 /** Caches NEU item names for editor search without using names as runtime identifiers. */
 public final class ItemCatalogStore {
     public static final Path CACHE_FILE = Path.of("config", "bingohelper", "guides", "items.json");
     public static final Path LOCAL_NEU_ITEMS = Path.of("config", "notenoughupdates", "repo", "items");
+    private static final Path DOWNLOADED_NEU_ITEMS = Path.of("config", "bingohelper", "guides",
+        "neu-repo", "items");
+    private static final URI NEU_REPOSITORY_ARCHIVE =
+        URI.create("https://api.github.com/repos/NotEnoughUpdates/NotEnoughUpdates-REPO/zipball");
+    private static final long MAX_ARCHIVE_BYTES = 512L * 1024 * 1024;
+    private static final int MAX_ITEM_BYTES = 8 * 1024 * 1024;
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Pattern FORMATTING = Pattern.compile("§[0-9A-FK-ORX]", Pattern.CASE_INSENSITIVE);
+    private static final Pattern OLD_VARIANT_SUFFIX = Pattern.compile("-(\\d+)$");
+    private static final Pattern EXCLUDED_ID_SUFFIX = Pattern.compile("_(NPC|MONSTER|MOB|ENTITY)$");
+    private static final Pattern EXCLUDED_NAME_SUFFIX = Pattern.compile("\\s*\\((NPC|MONSTER|MOB|ENTITY)\\)$",
+        Pattern.CASE_INSENSITIVE);
 
     private ItemCatalogStore() {}
 
     public static List<Item> search(String query) throws IOException {
-        JsonArray items = load();
-        String needle = query.trim().toLowerCase(Locale.ROOT);
+        return searchItems(load(), query);
+    }
+
+    static List<Item> searchItems(JsonArray items, String query) {
+        String needle = normalizeItemId(query).toLowerCase(Locale.ROOT);
         List<Item> results = new ArrayList<>();
         for (var element : items) {
             JsonObject item = element.getAsJsonObject();
@@ -43,22 +66,36 @@ public final class ItemCatalogStore {
         return results;
     }
 
+    public static boolean hasCachedCatalog() {
+        return Files.isRegularFile(CACHE_FILE);
+    }
+
     public static List<String> loreFor(String id) throws IOException {
         for (Item item : search(id)) if (item.id().equals(id)) return item.lore();
         return List.of();
     }
 
     public static ImportResult importLocalNeuRepository() throws IOException {
-        if (!Files.isDirectory(LOCAL_NEU_ITEMS)) {
-            throw new IOException("NEU items were not found at " + LOCAL_NEU_ITEMS + ".");
+        Path source = LOCAL_NEU_ITEMS;
+        if (!Files.isDirectory(source)) {
+            if (!Files.isRegularFile(downloadedRepositoryMarker())) downloadAndExtractNeuItems();
+            source = DOWNLOADED_NEU_ITEMS;
         }
+        return importNeuItemsFromLocalRepository(source);
+    }
+
+    private static ImportResult importNeuItemsFromLocalRepository(Path source) throws IOException {
         Map<String, Item> imported = new LinkedHashMap<>();
         int skipped = 0;
-        try (var files = Files.list(LOCAL_NEU_ITEMS)) {
+        try (var files = Files.walk(source)) {
             for (Path file : files.filter(Files::isRegularFile)
                 .filter(path -> path.getFileName().toString().endsWith(".json"))
-                .sorted(Comparator.comparing(path -> path.getFileName().toString())).toList()) {
+                .sorted(Comparator.comparing(path -> path.toString())).toList()) {
                 try {
+                    if (excludedNeuFile(file.getFileName().toString())) {
+                        skipped++;
+                        continue;
+                    }
                     Item item = parseNeuItem(Files.readString(file));
                     imported.put(item.id(), item);
                 } catch (RuntimeException exception) {
@@ -97,7 +134,12 @@ public final class ItemCatalogStore {
                 }
             }
         }
-        return new Item(item.get("internalname").getAsString(), cleanName(item.get("displayname").getAsString()),
+        String id = normalizeItemId(item.get("internalname").getAsString());
+        String name = cleanName(item.get("displayname").getAsString());
+        if (excludedCatalogEntry(id, name)) {
+            throw new IllegalArgumentException("NPC and monster records are not catalog items.");
+        }
+        return new Item(id, name,
             List.copyOf(lore));
     }
 
@@ -123,10 +165,142 @@ public final class ItemCatalogStore {
                     }
                 }
             }
-            return root.getAsJsonArray("items");
+            JsonArray items = root.getAsJsonArray("items");
+            if (normalizeCachedItems(items)) save(items);
+            return items;
         } catch (RuntimeException exception) {
             throw new IOException("Cached NEU item data is invalid: " + exception.getMessage(), exception);
         }
+    }
+
+    static boolean normalizeCachedItems(JsonArray items) {
+        JsonArray normalized = new JsonArray();
+        Set<String> seen = new HashSet<>();
+        boolean changed = false;
+        for (var element : items) {
+            JsonObject item = element.getAsJsonObject();
+            String oldId = item.get("id").getAsString();
+            String id = normalizeItemId(oldId);
+            String name = cleanName(item.get("name").getAsString());
+            if (excludedCatalogEntry(id, name) || !seen.add(id)) {
+                changed = true;
+                continue;
+            }
+            if (!oldId.equals(id) || !item.get("name").getAsString().equals(name)) {
+                item.addProperty("id", id);
+                item.addProperty("name", name);
+                changed = true;
+            }
+            normalized.add(item);
+        }
+        if (normalized.size() != items.size()) changed = true;
+        if (changed) {
+            for (int i = items.size() - 1; i >= 0; i--) items.remove(i);
+            items.addAll(normalized);
+        }
+        return changed;
+    }
+
+    static String normalizeItemId(String id) {
+        return OLD_VARIANT_SUFFIX.matcher(id.trim()).replaceFirst(":$1");
+    }
+
+    private static boolean excludedCatalogEntry(String id, String name) {
+        String normalizedId = id.toUpperCase(Locale.ROOT);
+        String normalizedName = name.trim();
+        return EXCLUDED_ID_SUFFIX.matcher(normalizedId).find() ||
+            EXCLUDED_NAME_SUFFIX.matcher(normalizedName).find();
+    }
+
+    private static boolean excludedNeuFile(String filename) {
+        String normalized = filename.toUpperCase(Locale.ROOT);
+        return normalized.matches(".*_(NPC|MONSTER|MOB|ENTITY)\\.JSON$");
+    }
+
+    private static void downloadAndExtractNeuItems() throws IOException {
+        Path cacheParent = CACHE_FILE.toAbsolutePath().normalize().getParent();
+        Files.createDirectories(cacheParent);
+        Path archive = Files.createTempFile(cacheParent, ".neu-repo-", ".zip");
+        try {
+            HttpClient client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(20))
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .build();
+            HttpRequest request = HttpRequest.newBuilder(NEU_REPOSITORY_ARCHIVE)
+                .timeout(Duration.ofMinutes(5))
+                .header("User-Agent", "BingoHelper")
+                .GET()
+                .build();
+            HttpResponse<InputStream> response;
+            try {
+                response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Downloading the NEU repository was interrupted.", exception);
+            }
+            try (InputStream body = response.body()) {
+                if (response.statusCode() != 200) {
+                    throw new IOException("GitHub returned HTTP " + response.statusCode() +
+                        " while downloading the NEU repository.");
+                }
+                copyLimited(body, archive, MAX_ARCHIVE_BYTES);
+            }
+            extractNeuItems(archive, DOWNLOADED_NEU_ITEMS);
+            Files.createDirectories(downloadedRepositoryMarker().getParent());
+            Files.writeString(downloadedRepositoryMarker(), "complete");
+        } finally {
+            Files.deleteIfExists(archive);
+        }
+    }
+
+    private static Path downloadedRepositoryMarker() {
+        return DOWNLOADED_NEU_ITEMS.resolve(".complete");
+    }
+
+    private static void copyLimited(InputStream input, Path output, long limit) throws IOException {
+        try (var target = Files.newOutputStream(output)) {
+            byte[] buffer = new byte[32 * 1024];
+            long total = 0;
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                total += read;
+                if (total > limit) throw new IOException("The NEU repository archive exceeds the download limit.");
+                target.write(buffer, 0, read);
+            }
+        }
+    }
+
+    private static void extractNeuItems(Path archive, Path destinationPath) throws IOException {
+        Path destination = destinationPath.toAbsolutePath().normalize();
+        Files.createDirectories(destination);
+        int extracted = 0;
+        try (ZipInputStream zip = new ZipInputStream(Files.newInputStream(archive))) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                String name = entry.getName().replace('\\', '/');
+                int itemsSegment = name.indexOf("/items/");
+                if (entry.isDirectory() || itemsSegment < 0 || !name.endsWith(".json")) continue;
+                String relativeName = name.substring(itemsSegment + "/items/".length());
+                if (relativeName.isBlank() || excludedNeuFile(Path.of(relativeName).getFileName().toString())) continue;
+                Path relative = Path.of(relativeName).normalize();
+                if (relative.isAbsolute() || relative.startsWith("..")) continue;
+                Path target = destination.resolve(relative).normalize();
+                if (!target.startsWith(destination)) continue;
+                Files.createDirectories(target.getParent());
+                Path temporary = Files.createTempFile(target.getParent(), ".neu-item-", ".tmp");
+                try {
+                    copyLimited(zip, temporary, MAX_ITEM_BYTES);
+                    Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+                } finally {
+                    Files.deleteIfExists(temporary);
+                }
+                extracted++;
+                if (extracted > 100_000) {
+                    throw new IOException("The NEU repository contains too many item records.");
+                }
+            }
+        }
+        if (extracted == 0) throw new IOException("The downloaded NEU repository had no item records.");
     }
 
     private static void save(JsonArray items) throws IOException {
@@ -157,6 +331,10 @@ public final class ItemCatalogStore {
 
     private static String cleanName(String name) {
         return FORMATTING.matcher(name).replaceAll("").trim();
+    }
+
+    static String cleanDisplayName(String name) {
+        return cleanName(name);
     }
 
     private static List<String> lore(JsonObject item) {

@@ -1,0 +1,168 @@
+package io.github.lilfroggy.bingohelper.guide.editor;
+
+import gg.essential.elementa.components.ScrollComponent;
+import gg.essential.elementa.components.UIBlock;
+import gg.essential.elementa.components.Window;
+import gg.essential.elementa.components.UIContainer;
+import gg.essential.elementa.components.UIText;
+import gg.essential.elementa.components.input.UITextInput;
+import gg.essential.elementa.constraints.PixelConstraint;
+import gg.essential.elementa.UIComponent;
+import java.awt.Color;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+
+final class GuideEditorUi {
+    static final Color BACKGROUND = new Color(0x14, 0x19, 0x22);
+    static final Color SURFACE = new Color(0x1B, 0x22, 0x2E);
+    static final Color INPUT = new Color(0x0F, 0x13, 0x1A);
+    static final Color BUTTON = new Color(0x23, 0x2A, 0x36);
+    static final Color SELECTED = new Color(0x2F, 0x44, 0x70);
+    static final Color ACCENT = new Color(0x5B, 0x8C, 0xFF);
+    static final Color TEXT = new Color(0xE7, 0xEC, 0xF5);
+    static final Color MUTED = new Color(0x9A, 0xA6, 0xBA);
+    static final Color GOOD = new Color(0x7D, 0xDC, 0x91);
+    static final Color WARNING = new Color(0xF1, 0xC2, 0x67);
+    static final Color DANGER = new Color(0xEF, 0x7B, 0x7B);
+
+    private final Window window;
+    private final List<UIComponent> roots = new ArrayList<>();
+    private final List<UIComponent> keyboardTargets = new ArrayList<>();
+    private final Map<UIComponent, Runnable> keyboardActions = new IdentityHashMap<>();
+    private final Map<UIBlock, Color> buttonColors = new IdentityHashMap<>();
+    private UIComponent keyboardFocus;
+
+    GuideEditorUi(Window window) {
+        this.window = window;
+    }
+
+    void clear() {
+        window.unfocus();
+        for (UIComponent root : new ArrayList<>(roots)) window.removeChild(root);
+        roots.clear();
+        keyboardTargets.clear();
+        keyboardActions.clear();
+        buttonColors.clear();
+        keyboardFocus = null;
+    }
+
+    UIBlock panel(UIComponent parent, int x, int y, int width, int height, Color color) {
+        UIBlock block = new UIBlock(color);
+        place(parent, block, x, y, width, height);
+        return block;
+    }
+
+    UIBlock button(UIComponent parent, int x, int y, int width, int height, String label, Runnable action) {
+        UIBlock block = panel(parent, x, y, width, height, BUTTON);
+        text(block, 9, Math.max(0, (height - 18) / 2), width - 18, label, TEXT);
+        registerButton(block, action);
+        return block;
+    }
+
+    UIBlock option(UIComponent parent, int x, int y, int width, int height,
+                   String label, String description, Runnable action) {
+        UIBlock block = panel(parent, x, y, width, height, BUTTON);
+        text(block, 9, 5, width - 18, label, TEXT);
+        text(block, 9, 24, width - 18, description, MUTED);
+        registerButton(block, action);
+        return block;
+    }
+
+    private void registerButton(UIBlock block, Runnable action) {
+        buttonColors.put(block, BUTTON);
+        keyboardTargets.add(block);
+        keyboardActions.put(block, action);
+        block.onMouseClickConsumer(event -> {
+            focus(block);
+            action.run();
+        });
+    }
+
+    UIText text(UIComponent parent, int x, int y, int width, String value, Color color) {
+        UIText text = new UIText(value);
+        text.setColor(color);
+        text.setTextScale(new PixelConstraint(1));
+        float naturalWidth = text.getTextWidth();
+        text.setX(new PixelConstraint(x));
+        text.setY(new PixelConstraint(y));
+        text.setWidth(new PixelConstraint(Math.max(1, Math.min(width, (int) Math.ceil(naturalWidth)))));
+        text.setHeight(new PixelConstraint(18));
+        if (parent == null) addRoot(text);
+        else parent.addChild(text);
+        return text;
+    }
+
+    UITextInput textInput(UIComponent parent, int x, int y, int width, int height,
+                          String placeholder, String value) {
+        UIBlock background = panel(parent, x, y, width, height, INPUT);
+        UITextInput input = new UITextInput(placeholder, true, TEXT, ACCENT, false, MUTED,
+            Color.WHITE, ACCENT);
+        input.setText(value);
+        input.setX(new PixelConstraint(6));
+        input.setY(new PixelConstraint(Math.max(2, (height - 20) / 2)));
+        input.setWidth(new PixelConstraint(Math.max(20, width - 12)));
+        input.setHeight(new PixelConstraint(20));
+        background.addChild(input);
+        keyboardTargets.add(input);
+        input.onMouseClickConsumer(event -> focus(input));
+        return input;
+    }
+
+    void focusNext(boolean backwards) {
+        if (keyboardTargets.isEmpty()) return;
+        int current = keyboardTargets.indexOf(window.getFocusedComponent());
+        int step = backwards ? -1 : 1;
+        int next = Math.floorMod(current + step, keyboardTargets.size());
+        focus(keyboardTargets.get(next));
+    }
+
+    boolean activateFocused() {
+        Runnable action = keyboardActions.get(window.getFocusedComponent());
+        if (action == null) return false;
+        action.run();
+        return true;
+    }
+
+    void focusComponent(UIComponent component) {
+        if (keyboardTargets.contains(component)) focus(component);
+    }
+
+    private void focus(UIComponent component) {
+        if (keyboardFocus instanceof UIBlock previous && buttonColors.containsKey(previous)) {
+            previous.setColor(buttonColors.get(previous));
+        }
+        keyboardFocus = component;
+        window.focus(component);
+        if (component instanceof UIBlock button && buttonColors.containsKey(button)) {
+            button.setColor(SELECTED);
+        }
+    }
+
+    UIContainer container(UIComponent parent, int x, int y, int width, int height) {
+        UIContainer container = new UIContainer();
+        place(parent, container, x, y, width, height);
+        return container;
+    }
+
+    ScrollComponent scroll(UIComponent parent, int x, int y, int width, int height) {
+        ScrollComponent scroll = new ScrollComponent("", 6f, MUTED, false, true);
+        place(parent, scroll, x, y, width, height);
+        return scroll;
+    }
+
+    void addRoot(UIComponent component) {
+        window.addChild(component);
+        roots.add(component);
+    }
+
+    private void place(UIComponent parent, UIComponent component, int x, int y, int width, int height) {
+        component.setX(new PixelConstraint(x));
+        component.setY(new PixelConstraint(y));
+        component.setWidth(new PixelConstraint(width));
+        component.setHeight(new PixelConstraint(height));
+        if (parent == null) addRoot(component);
+        else parent.addChild(component);
+    }
+}

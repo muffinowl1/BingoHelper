@@ -112,6 +112,7 @@ public final class GuideDraft {
         }
         root.getAsJsonObject("data").add("steps", updated);
         stepIds.add(insertionIndex, UUID.randomUUID().toString());
+        reconcileProjectMembership();
     }
 
     public void addSteps(JsonArray steps, int index) {
@@ -131,6 +132,7 @@ public final class GuideDraft {
         checkpoint();
         steps().remove(index);
         stepIds.remove(index);
+        reconcileProjectMembership();
     }
 
     public void removeSteps(List<Integer> indices) {
@@ -142,6 +144,7 @@ public final class GuideDraft {
             steps().remove(index);
             stepIds.remove(index);
         }
+        reconcileProjectMembership();
     }
 
     public void moveStep(int from, int to) {
@@ -157,6 +160,7 @@ public final class GuideDraft {
         if (to >= values.size()) values.add(moving);
         root.getAsJsonObject("data").add("steps", values);
         stepIds.add(to, stepIds.remove(from));
+        reconcileProjectMembership();
     }
 
     public List<Integer> moveSteps(List<Integer> indices, int direction) {
@@ -196,59 +200,28 @@ public final class GuideDraft {
             root.getAsJsonObject("data").add("steps", reordered);
             stepIds.clear();
             stepIds.addAll(reorderedIds);
+            reconcileProjectMembership();
         }
         List<Integer> result = new ArrayList<>();
         for (int i = 0; i < moving.length; i++) if (moving[i]) result.add(i);
         return result;
     }
 
-    public int groupSteps(List<Integer> indices) {
-        List<Integer> ordered = indices.stream().distinct().sorted().toList();
-        if (ordered.size() < 2) throw new IllegalArgumentException("Select at least two steps.");
-        for (int i = 1; i < ordered.size(); i++) {
-            if (ordered.get(i) != ordered.get(i - 1) + 1) {
-                throw new IllegalArgumentException("Do Together requires consecutive steps.");
-            }
-        }
-        if (ordered.get(0) < 0 || ordered.get(ordered.size() - 1) >= steps().size()) {
-            throw new IllegalArgumentException("A selected step is no longer in the guide.");
-        }
-        for (int index : ordered) {
-            if (step(index).has("async") && !step(index).get("async").isJsonObject()) {
-                throw new IllegalArgumentException("A selected step has invalid async settings.");
-            }
-        }
-        checkpoint();
-        int dueAt = Math.min(ordered.get(ordered.size() - 1) + 1, steps().size() - 1);
-        for (int index : ordered) {
-            JsonObject step = step(index);
-            JsonObject async = step.has("async") ? step.getAsJsonObject("async") : new JsonObject();
-            async.remove("effectiveIn");
-            async.addProperty("effectiveAt", dueAt);
-            step.add("async", async);
-        }
-        return dueAt;
+    public int setDoTogether(List<Integer> indices) {
+        if (project == null) throw new IllegalArgumentException("Guide project metadata is unavailable.");
+        return GuideProjectStore.setDoTogether(project, this, indices);
     }
 
-    public void ungroupSteps(List<Integer> indices) {
-        List<Integer> ordered = indices.stream().distinct().sorted().toList();
-        if (ordered.isEmpty() || ordered.get(0) < 0 || ordered.get(ordered.size() - 1) >= steps().size()) {
-            throw new IllegalArgumentException("Select valid guide steps to ungroup.");
-        }
-        for (int index : ordered) {
-            if (step(index).has("async") && !step(index).get("async").isJsonObject()) {
-                throw new IllegalArgumentException("A selected step has invalid async settings.");
-            }
-        }
-        checkpoint();
-        for (int index : ordered) {
-            JsonObject step = step(index);
-            if (!step.has("async")) continue;
-            JsonObject async = step.getAsJsonObject("async");
-            async.remove("effectiveAt");
-            async.remove("effectiveIn");
-            if (async.has("requirements")) async.addProperty("effectiveAt", index);
-            else if (async.size() == 0) step.remove("async");
+    public void clearDoTogether(List<Integer> indices) {
+        if (project == null) throw new IllegalArgumentException("Guide project metadata is unavailable.");
+        GuideProjectStore.clearDoTogether(project, this, indices);
+    }
+
+    private void reconcileProjectMembership() {
+        if (project != null) {
+            GuideProjectStore.reconcileDoTogetherSets(project, this);
+            GuideProjectStore.reconcileStepGroups(project, this);
+            GuideProjectStore.reconcileStepMetadata(project, this);
         }
     }
 

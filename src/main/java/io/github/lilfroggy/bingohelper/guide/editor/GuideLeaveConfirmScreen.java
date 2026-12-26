@@ -1,38 +1,51 @@
 package io.github.lilfroggy.bingohelper.guide.editor;
 
+import gg.essential.elementa.ElementaVersion;
+import gg.essential.elementa.WindowScreen;
+import gg.essential.universal.UKeyboard;
 import io.github.lilfroggy.bingohelper.Client;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.network.chat.Component;
+import com.mojang.blaze3d.platform.InputConstants;
 
-final class GuideLeaveConfirmScreen extends Screen {
+final class GuideLeaveConfirmScreen extends WindowScreen {
     private final GuideEditorScreen parent;
+    private final GuideEditorUi ui;
 
     GuideLeaveConfirmScreen(GuideEditorScreen parent) {
-        super(Component.literal("Leave guide editor?"));
+        super(ElementaVersion.V10, true, false);
         this.parent = parent;
+        this.ui = new GuideEditorUi(getWindow());
     }
 
     @Override
-    protected void init() {
-        addRenderableWidget(Button.builder(Component.literal("Keep Editing"), button -> Client.MINECRAFT.setScreenAndShow(parent))
-            .bounds(width / 2 - 106, height / 2 + 14, 102, 22).build());
-        addRenderableWidget(Button.builder(Component.literal("Discard and Return to Menu"), button ->
-            Client.MINECRAFT.setScreenAndShow(new GuideEditorScreen()))
-            .bounds(width / 2 + 2, height / 2 + 14, 184, 22).build());
+    public void initScreen(int screenWidth, int screenHeight) {
+        super.initScreen(screenWidth, screenHeight);
+        ui.clear();
+        ui.panel(null, 0, 0, width, height, GuideEditorUi.BACKGROUND);
+        int cardWidth = Math.min(460, width - 32);
+        int x = (width - cardWidth) / 2;
+        int y = Math.max(50, height / 2 - 86);
+        ui.panel(null, x, y, cardWidth, 172, GuideEditorUi.SURFACE);
+        ui.text(null, x + 20, y + 20, cardWidth - 40, "LEAVE THE EDITOR?", GuideEditorUi.TEXT);
+        ui.text(null, x + 20, y + 58, cardWidth - 40,
+            "The draft is autosaved. Your active guide is not affected.", GuideEditorUi.WARNING);
+        ui.button(null, x + 20, y + 108, Math.min(170, cardWidth - 40), 28,
+            "Keep editing", () -> Client.MINECRAFT.setScreenAndShow(parent));
+        ui.button(null, x + cardWidth - Math.min(170, cardWidth - 40) - 20, y + 108,
+            Math.min(170, cardWidth - 40), 28, "Return to menu",
+            () -> Client.MINECRAFT.setScreenAndShow(new GuideEditorScreen()));
     }
 
     @Override
-    public void onClose() {
-        Client.MINECRAFT.setScreenAndShow(parent);
-    }
-
-    @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
-        graphics.centeredText(font, "Leave the editor?", width / 2, height / 2 - 30, 0xFFFFFFFF);
-        graphics.centeredText(font, "Unsaved draft edits will be discarded. Your active guide is not affected.",
-            width / 2, height / 2 - 10, 0xFFFFCC55);
+    public void onKeyPressed(int keyCode, char typedChar, UKeyboard.Modifiers modifiers) {
+        if (keyCode == InputConstants.KEY_ESCAPE) {
+            Client.MINECRAFT.setScreenAndShow(parent);
+            return;
+        }
+        if (keyCode == InputConstants.KEY_TAB) {
+            ui.focusNext(Client.MINECRAFT.hasShiftDown());
+            return;
+        }
+        if ((typedChar == '\n' || typedChar == '\r') && ui.activateFocused()) return;
+        super.onKeyPressed(keyCode, typedChar, modifiers);
     }
 }

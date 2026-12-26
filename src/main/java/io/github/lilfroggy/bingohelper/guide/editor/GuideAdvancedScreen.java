@@ -2,18 +2,22 @@ package io.github.lilfroggy.bingohelper.guide.editor;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import gg.essential.elementa.ElementaVersion;
+import gg.essential.elementa.WindowScreen;
+import gg.essential.elementa.components.ScrollComponent;
+import gg.essential.elementa.components.UIContainer;
+import gg.essential.elementa.components.input.UITextInput;
+import gg.essential.elementa.constraints.PixelConstraint;
+import gg.essential.universal.UKeyboard;
 import io.github.lilfroggy.bingohelper.Client;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.network.chat.Component;
 
-final class GuideAdvancedScreen extends Screen {
+final class GuideAdvancedScreen extends WindowScreen {
     private static final List<Input> INPUTS = List.of(
         new Input("bingoRanks", "Bingo ranks (comma-separated)", false),
         new Input("effectiveIn", "Async: effectiveIn (relative steps)", true),
@@ -29,49 +33,77 @@ final class GuideAdvancedScreen extends Screen {
 
     private final Screen parent;
     private final JsonObject step;
-    private final Map<String, EditBox> widgets = new LinkedHashMap<>();
+    private final GuideEditorUi ui;
+    private final Map<String, UITextInput> widgets = new LinkedHashMap<>();
     private String status = "";
-    private int scroll;
 
     GuideAdvancedScreen(Screen parent, JsonObject step) {
-        super(Component.literal("Advanced step settings"));
+        super(ElementaVersion.V10, true, false);
+        this.ui = new GuideEditorUi(getWindow());
         this.parent = parent;
         this.step = step;
     }
 
     @Override
-    protected void init() {
+    public void initScreen(int screenWidth, int screenHeight) {
+        super.initScreen(screenWidth, screenHeight);
+        buildUi();
+    }
+
+    private void buildUi() {
+        ui.clear();
         widgets.clear();
-        int visible = Math.max(1, (height - 180) / 42);
-        int inputWidth = Math.min(380, width - 48);
-        int inputX = (width - inputWidth) / 2;
-        for (int i = scroll; i < Math.min(INPUTS.size(), scroll + visible); i++) {
+        ui.panel(null, 0, 0, width, height, GuideEditorUi.BACKGROUND);
+        int inputWidth = Math.min(540, Math.max(120, width - 32));
+        int inputX = Math.max(16, (width - inputWidth) / 2);
+        int footerHeight = width < 520 ? 94 : 64;
+        int viewportHeight = Math.max(60, height - footerHeight - 108);
+        ScrollComponent fieldScroll = ui.scroll(null, inputX, 76, inputWidth, viewportHeight);
+        UIContainer fieldContent = new UIContainer();
+        fieldContent.setX(new PixelConstraint(0));
+        fieldContent.setY(new PixelConstraint(0));
+        fieldContent.setWidth(new PixelConstraint(inputWidth - 16));
+        fieldContent.setHeight(new PixelConstraint(INPUTS.size() * 58));
+        fieldScroll.addChild(fieldContent);
+        for (int i = 0; i < INPUTS.size(); i++) {
             Input info = INPUTS.get(i);
-            EditBox box = new EditBox(font, inputX, 62 + (i - scroll) * 42 + 15, inputWidth, 20, Component.literal(info.label));
-            box.setMaxLength(1024);
-            box.setValue(read(info.key));
+            int rowY = i * 58;
+            ui.text(fieldContent, 8, rowY, inputWidth - 32, info.label, GuideEditorUi.MUTED);
+            UITextInput box = ui.textInput(fieldContent, 8, rowY + 22, inputWidth - 32, 28,
+                info.label, read(info.key));
             widgets.put(info.key, box);
-            addRenderableWidget(box);
         }
 
-        int y = height - 90;
-        int groupWidth = Math.min(width - 16, 380);
-        int buttonWidth = (groupWidth - 8) / 3;
-        int startX = (width - groupWidth) / 2;
-        String outlinesLabel = width < 430 ? "Outlines" : "Entity outlines…";
-        String slotsLabel = width < 430 ? "Slots" : "Highlighted slots…";
-        String prerequisitesLabel = width < 430 ? "Prerequisites" : "Prerequisites…";
-        addRenderableWidget(Button.builder(Component.literal(outlinesLabel), button -> {
+        ui.text(null, 12, 12, width - 24, "ADVANCED STEP SETTINGS", GuideEditorUi.TEXT);
+        ui.text(null, 12, 36, width - 24,
+            "effectiveIn is relative; effectiveAt is absolute. If both are set, runtime uses effectiveIn.",
+            GuideEditorUi.WARNING);
+        boolean compact = width < 520;
+        ui.text(null, 12, height - (compact ? 80 : 72), width - 24,
+            "Requirements combine together: entity, Dwarven event, SkyBlock level and wait time.",
+            GuideEditorUi.MUTED);
+        if (!status.isBlank()) ui.text(null, 12, height - (compact ? 60 : 52),
+            width - 24, status, GuideEditorUi.DANGER);
+        int buttonY = height - 34;
+        int buttonWidth = compact ? (width < 360 ? 48 : 68) : 116;
+        int gap = compact ? (width < 360 ? 3 : 6) : 6;
+        int startX = compact ? (width < 360 ? 4 : 8) : 12;
+        String outlinesLabel = compact ? (width < 360 ? "NPC" : "Outlines") : "Entity outlines…";
+        String slotsLabel = compact ? "Slots" : "Highlighted slots…";
+        String prerequisitesLabel = compact ? (width < 360 ? "Steps" : "Prereq.") : "Prerequisites…";
+        ui.button(null, startX, buttonY, buttonWidth, 26, outlinesLabel, () -> {
             if (commit()) Client.MINECRAFT.setScreenAndShow(new GuidePredicateListScreen(this, step, "outlineEntities"));
-        }).bounds(startX, y, buttonWidth, 22).build());
-        addRenderableWidget(Button.builder(Component.literal(slotsLabel), button -> {
-            if (commit()) Client.MINECRAFT.setScreenAndShow(new GuidePredicateListScreen(this, step, "highlightSlots"));
-        }).bounds(startX + buttonWidth + 4, y, buttonWidth, 22).build());
-        addRenderableWidget(Button.builder(Component.literal(prerequisitesLabel), button -> {
-            if (commit()) Client.MINECRAFT.setScreenAndShow(new GuidePrerequisitesScreen(this, step));
-        }).bounds(startX + (buttonWidth + 4) * 2, y, buttonWidth, 22).build());
-        addRenderableWidget(Button.builder(Component.literal("Done"), button -> finish())
-            .bounds(width - 104, height - 31, 96, 20).build());
+        });
+        ui.button(null, startX + buttonWidth + gap, buttonY, buttonWidth, 26,
+            slotsLabel, () -> {
+                if (commit()) Client.MINECRAFT.setScreenAndShow(new GuidePredicateListScreen(this, step, "highlightSlots"));
+            });
+        ui.button(null, startX + (buttonWidth + gap) * 2, buttonY, buttonWidth, 26,
+            prerequisitesLabel, () -> {
+                if (commit()) Client.MINECRAFT.setScreenAndShow(new GuidePrerequisitesScreen(this, step));
+            });
+        ui.button(null, width - (compact ? 76 : 104), buttonY,
+            compact ? 68 : 96, 26, "Done", this::finish);
     }
 
     private String read(String key) {
@@ -120,14 +152,15 @@ final class GuideAdvancedScreen extends Screen {
     private boolean commit() {
         try {
             for (Input input : INPUTS) {
-                EditBox widget = widgets.get(input.key);
-                if (widget != null) write(input.key, widget.getValue().trim());
+                UITextInput widget = widgets.get(input.key);
+                if (widget != null) write(input.key, widget.getText().trim());
             }
             cleanupAsync();
             status = "";
             return true;
         } catch (IllegalArgumentException exception) {
             status = exception.getMessage();
+            buildUi();
             return false;
         }
     }
@@ -224,34 +257,24 @@ final class GuideAdvancedScreen extends Screen {
     }
 
     void rebuild() {
-        clearWidgets();
-        init();
+        buildUi();
     }
 
     @Override
-    public boolean mouseScrolled(double x, double y, double scrollX, double scrollY) {
-        int visible = Math.max(1, (height - 180) / 42);
-        int next = Math.max(0, Math.min(INPUTS.size() - visible, scroll - (int) Math.signum(scrollY)));
-        if (next != scroll && commit()) {
-            scroll = next;
-            rebuild();
+    public void onKeyPressed(int keyCode, char typedChar, UKeyboard.Modifiers modifiers) {
+        if (keyCode == InputConstants.KEY_ESCAPE) {
+            finish();
+            return;
         }
-        return true;
-    }
-
-    @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
-        graphics.centeredText(font, "Advanced properties", width / 2, 22, 0xFFFFFFFF);
-        graphics.centeredText(font, "effectiveIn is relative; effectiveAt is absolute. If both are set, runtime uses effectiveIn.",
-            width / 2, 40, 0xFFFFCC55);
-        for (int i = scroll; i < Math.min(INPUTS.size(), scroll + Math.max(1, (height - 180) / 42)); i++) {
-            graphics.text(font, INPUTS.get(i).label, Math.max(24, width / 2 - Math.min(380, width - 48) / 2),
-                62 + (i - scroll) * 42, 0xFFE0E0E0);
+        if (keyCode == InputConstants.KEY_TAB) {
+            ui.focusNext(Client.MINECRAFT.hasShiftDown());
+            return;
         }
-        graphics.text(font, "Requirements combine together: entity, Dwarven event, SkyBlock level and wait time.",
-            12, height - 57, 0xFFAAAAAA);
-        if (!status.isBlank()) graphics.centeredText(font, status, width / 2, height - 38, 0xFFFF7777);
+        if (keyCode == InputConstants.KEY_RETURN || keyCode == InputConstants.KEY_NUMPADENTER) {
+            if (!ui.activateFocused()) finish();
+            return;
+        }
+        super.onKeyPressed(keyCode, typedChar, modifiers);
     }
 
     private static JsonObject object(com.google.gson.JsonElement element) {
