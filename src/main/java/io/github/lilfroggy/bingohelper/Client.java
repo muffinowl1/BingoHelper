@@ -11,6 +11,7 @@ import io.github.lilfroggy.bingohelper.guide.Guide;
 import io.github.lilfroggy.bingohelper.update.UpdateManager;
 import io.github.lilfroggy.bingohelper.util.Bingo;
 import io.github.lilfroggy.bingohelper.util.KeyBindings;
+import io.github.lilfroggy.bingohelper.util.Scheduler;
 import io.github.lilfroggy.bingohelper.util.Scoreboard;
 import io.github.lilfroggy.bingohelper.util.Skyblock;
 import io.github.lilfroggy.bingohelper.util.Tablist;
@@ -19,6 +20,7 @@ import io.github.lilfroggy.bingohelper.util.render.GlowingEntities;
 import io.github.lilfroggy.bingohelper.util.render.RenderingEvents;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLevelEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
@@ -35,6 +37,11 @@ public class Client implements ClientModInitializer {
     public void onInitializeClient() {
 
         Config.init(); // Load config before anything uses it
+
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            Scheduler.shutdown();
+            DwarvenEvents.shutdown();
+        });
 
         // Events
 

@@ -4,6 +4,9 @@ Open the editor with `/bhedit`. Drafts are stored separately from the active gui
 `config/bingohelper/guides/drafts/`; creating, editing, or saving a draft does not change guide
 progress. Use **Apply Guide** to replace the active guide. The confirmation explains that applying
 resets active progress and navigation.
+Press Escape or close the editor to save the open draft and its project metadata before exiting.
+**Edit current guide** opens the active guide as a separate draft, so the live guide keeps running
+unchanged while you edit; applying remains explicit and resets progress/navigation as confirmed.
 
 Minecraft 26.3 and Java 25 are required. Install Hypixel Mod API 1.0.3 or newer; it is a required
 separate Fabric mod dependency.
@@ -122,6 +125,11 @@ steps or accepted reforge names for reforge steps. The saved shape remains the r
 Use **Save Set** and **Apply Set** to reuse complete item-ID requirement maps across steps. Sets are
 stored separately under `config/bingohelper/guides/item-sets/`; applying merges the set by exact ID,
 replacing matching IDs while keeping unrelated requirements. Delete saved sets from the apply screen.
+
+For buy, has, sell, store, and retrieve steps, **+ Add item** opens a live search over the same NEU
+item catalog. Type any part of an item name or ID; results prioritize exact and name-prefix matches
+and show display names with their IDs. The catalog loads in the background once for the editor, and
+the step stores the selected ID rather than the displayed name.
 
 **Preview:** The toolbar's **Preview** opens a read-only player-facing test view using BingoHelper's
 guide parser and step formatting. Step navigation and reset only change the temporary preview index;

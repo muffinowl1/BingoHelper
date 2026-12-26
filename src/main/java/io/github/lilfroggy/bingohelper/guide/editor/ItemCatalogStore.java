@@ -52,18 +52,36 @@ public final class ItemCatalogStore {
     }
 
     static List<Item> searchItems(JsonArray items, String query) {
-        String needle = normalizeItemId(query).toLowerCase(Locale.ROOT);
-        List<Item> results = new ArrayList<>();
+        List<Item> catalog = new ArrayList<>();
         for (var element : items) {
             JsonObject item = element.getAsJsonObject();
-            String id = item.get("id").getAsString();
-            String name = item.get("name").getAsString();
-            if (needle.isEmpty() || id.toLowerCase(Locale.ROOT).contains(needle) ||
-                cleanName(name).toLowerCase(Locale.ROOT).contains(needle)) {
-                results.add(new Item(id, cleanName(name), lore(item)));
-            }
+            catalog.add(new Item(item.get("id").getAsString(),
+                cleanName(item.get("name").getAsString()), lore(item)));
         }
+        return searchItems(catalog, query);
+    }
+
+    static List<Item> searchItems(List<Item> items, String query) {
+        String needle = normalizeItemId(query).toLowerCase(Locale.ROOT).trim();
+        if (needle.isEmpty()) return new ArrayList<>(items);
+        List<String> words = List.of(needle.split("\\s+"));
+        List<Item> results = new ArrayList<>();
+        for (Item item : items) {
+            String id = normalizeItemId(item.id()).toLowerCase(Locale.ROOT);
+            String name = cleanName(item.name()).toLowerCase(Locale.ROOT);
+            String searchable = name + " " + id;
+            if (words.stream().allMatch(searchable::contains)) results.add(item);
+        }
+        results.sort(Comparator.comparingInt(item -> searchRank(item, needle)));
         return results;
+    }
+
+    private static int searchRank(Item item, String needle) {
+        String id = normalizeItemId(item.id()).toLowerCase(Locale.ROOT);
+        String name = cleanName(item.name()).toLowerCase(Locale.ROOT);
+        if (id.equals(needle) || name.equals(needle)) return 0;
+        if (name.startsWith(needle)) return 1;
+        return 2;
     }
 
     public static boolean hasCachedCatalog() {

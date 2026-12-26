@@ -19,4 +19,8 @@ public class Scheduler {
             Minecraft.getInstance().execute(task);
         }, delay, unit);
     }
+
+    public static void shutdown() {
+        SCHEDULER.shutdownNow();
+    }
 }

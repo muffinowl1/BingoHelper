@@ -34,7 +34,11 @@ public class DwarvenEvents {
     public static final EventHandler<DwarvenEventStartEvent> ON_START = new EventHandler<>();
     public static final EventHandler<DwarvenEventEndEvent> ON_END = new EventHandler<>();
 
-    private static final ScheduledExecutorService SCHEDULER = Executors.newSingleThreadScheduledExecutor();
+    private static final ScheduledExecutorService SCHEDULER = Executors.newSingleThreadScheduledExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "BingoHelper-DwarvenEvents");
+        thread.setDaemon(true);
+        return thread;
+    });
     private static final Gson GSON = new Gson();
 
     private static final HudDisplay display = new HudDisplay("", "dwarvenEvents", () -> Config.dwarvenEvents);
@@ -166,6 +170,12 @@ public class DwarvenEvents {
 
     public static long secondsTillUpdate() {
         return (lastUpdate + UPDATE_INTERVAL_MS - System.currentTimeMillis()) / 1000;
+    }
+
+    public static void shutdown() {
+        for (ScheduledFuture<?> task : expirationTasks.values()) task.cancel(false);
+        expirationTasks.clear();
+        SCHEDULER.shutdownNow();
     }
 
     private static final StringBuilder body = new StringBuilder();

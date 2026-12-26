@@ -28,6 +28,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonParser;
@@ -75,6 +77,12 @@ public final class GuideEditorScreen extends WindowScreen {
     private String popupInputValue;
     private String popupCountValue;
     private UITextInput popupInput;
+    private String popupSelectedItemId = "";
+    private int popupSelectedResultIndex;
+    private List<ItemCatalogStore.Item> itemCatalog = List.of();
+    private boolean itemCatalogLoading;
+    private boolean itemCatalogLoaded;
+    private String itemCatalogError = "";
     private UIText popupErrorLabel;
     private String popupGroupId = "";
     private UIBlock doTogetherButton;
@@ -605,6 +613,7 @@ public final class GuideEditorScreen extends WindowScreen {
 
     private int buildItemsEditor(JsonObject step, String typeId, int x, int cursorY,
                                  int fieldWidth, int buttonHeight) {
+        if (!itemCatalogLoaded && !itemCatalogLoading && itemCatalogError.isBlank()) loadItemCatalog();
         ui.text(detailContent, x, cursorY, fieldWidth, "ITEMS", GuideEditorUi.MUTED);
         cursorY += designPx(22);
         com.google.gson.JsonElement items = step.get("items");
@@ -670,7 +679,11 @@ public final class GuideEditorScreen extends WindowScreen {
         return Set.of("sell", "store", "retrieve").contains(typeId);
     }
 
-    private static String itemDisplayName(String itemId) {
+    private String itemDisplayName(String itemId) {
+        String normalizedId = ItemCatalogStore.normalizeItemId(itemId);
+        for (ItemCatalogStore.Item item : itemCatalog) {
+            if (item.id().equalsIgnoreCase(normalizedId)) return item.name();
+        }
         return GuideInstructionFormatter.plainText(itemId.replace('_', ' '));
     }
 
@@ -710,16 +723,20 @@ public final class GuideEditorScreen extends WindowScreen {
 
     private void openAddItemPopup(boolean count) {
         popupCountInput = null;
+        popupSelectedItemId = "";
+        popupSelectedResultIndex = 0;
         showPopup(count ? "add-count-item" : "add-list-item");
         if (popupInput != null) ui.focusComponent(popupInput);
+        loadItemCatalog();
     }
 
     private void addItemFromPopup() {
         if (!hasSelection()) return;
-        String itemId = popupInput == null ? "" : popupInput.getText().trim();
+        String itemId = popupSelectedItemId;
         if (itemId.isBlank()) {
-            popupError = "Enter an item ID.";
+            popupError = "Select an item from the results.";
             showPopup(popupMode);
+            if (popupInput != null) ui.focusComponent(popupInput);
             return;
         }
         JsonObject step = draft.step(selectedStep);
@@ -754,6 +771,92 @@ public final class GuideEditorScreen extends WindowScreen {
             popupError = exception.getMessage() == null ? "Could not add that item." : exception.getMessage();
             showPopup(popupMode);
         }
+    }
+
+    private void loadItemCatalog() {
+        if (itemCatalogLoading || itemCatalogLoaded) return;
+        itemCatalogLoading = true;
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                ItemCatalogStore.importLocalNeuRepository();
+                return ItemCatalogStore.search("");
+            } catch (IOException exception) {
+                throw new CompletionException(exception);
+            }
+        }).whenComplete((items, error) -> Client.MINECRAFT.schedule(() -> {
+            itemCatalogLoading = false;
+            if (error != null) {
+                Throwable cause = error;
+                while (cause.getCause() != null) cause = cause.getCause();
+                itemCatalogError = cause.getMessage() == null
+                    ? "Could not load the item catalog." : cause.getMessage();
+            } else {
+                itemCatalog = items;
+                itemCatalogLoaded = true;
+                itemCatalogError = "";
+            }
+            if (editorInitialized) {
+                boolean itemPopupOpen = popupMode.equals("add-count-item") || popupMode.equals("add-list-item");
+                if (itemPopupOpen) rebuildItemPopup(!popupSelectedItemId.isBlank());
+                else buildUi();
+            }
+        }));
+    }
+
+    private List<ItemCatalogStore.Item> matchingPopupItems() {
+        if (!itemCatalogLoaded || popupInputValue == null || popupInputValue.isBlank()) return List.of();
+        return ItemCatalogStore.searchItems(itemCatalog, popupInputValue);
+    }
+
+    private void onItemSearchChanged() {
+        popupInputValue = popupInput == null ? "" : popupInput.getText();
+        popupSelectedItemId = "";
+        popupSelectedResultIndex = 0;
+        popupError = "";
+        rebuildItemPopup(false);
+    }
+
+    private void moveItemSearchSelection(int delta) {
+        List<ItemCatalogStore.Item> matches = matchingPopupItems();
+        if (matches.isEmpty()) return;
+        popupSelectedResultIndex = Math.floorMod(popupSelectedResultIndex + delta, matches.size());
+        popupSelectedItemId = "";
+        rebuildItemPopup(false);
+    }
+
+    private void choosePopupItem(ItemCatalogStore.Item item) {
+        popupSelectedItemId = item.id();
+        List<ItemCatalogStore.Item> matches = matchingPopupItems();
+        popupSelectedResultIndex = matches.indexOf(item);
+        popupError = "";
+        if (popupMode.equals("add-list-item")) {
+            addItemFromPopup();
+            return;
+        }
+        rebuildItemPopup(true);
+    }
+
+    private void chooseCurrentPopupItem() {
+        List<ItemCatalogStore.Item> matches = matchingPopupItems();
+        if (matches.isEmpty()) return;
+        int selected = Math.max(0, Math.min(popupSelectedResultIndex, matches.size() - 1));
+        choosePopupItem(matches.get(selected));
+    }
+
+    private void rebuildItemPopup(boolean focusCount) {
+        if (popupInput != null) popupInputValue = popupInput.getText();
+        if (popupCountInput != null) popupCountValue = popupCountInput.getText();
+        buildUi();
+        if (focusCount && popupCountInput != null) ui.focusComponent(popupCountInput);
+        else if (popupInput != null) ui.focusComponent(popupInput);
+    }
+
+    private void confirmAddItemFromPopup() {
+        if (popupSelectedItemId.isBlank()) {
+            chooseCurrentPopupItem();
+            return;
+        }
+        addItemFromPopup();
     }
 
     private void refreshInstructionPreview() {
@@ -1014,7 +1117,9 @@ public final class GuideEditorScreen extends WindowScreen {
 
     private void buildPopup() {
         int popupWidth = Math.min(360, width - 28);
-        int popupHeight = Math.min(popupMode.equals("guide-menu") ? 440 : 390, height - 100);
+        boolean addItemPopup = popupMode.equals("add-count-item") || popupMode.equals("add-list-item");
+        int popupHeight = Math.min(addItemPopup ? 500 : popupMode.equals("guide-menu") ? 440 : 390,
+            height - (addItemPopup ? 60 : 100));
         int x = (width - popupWidth) / 2;
         int y = (height - popupHeight) / 2;
         UIBlock overlay = ui.panel(null, 0, 0, width, height, new Color(0, 0, 0, 120));
@@ -1092,14 +1197,51 @@ public final class GuideEditorScreen extends WindowScreen {
             buildFolderContextPopup(card, popupWidth);
         } else if (popupMode.equals("add-count-item") || popupMode.equals("add-list-item")) {
             popupInput = ui.textInput(card, 14, 56, popupWidth - 28, 32,
-                "Exact item ID", popupInputValue == null ? "" : popupInputValue);
+                "Search items by name or ID", popupInputValue == null ? "" : popupInputValue);
+            int listY = 96;
             if (popupMode.equals("add-count-item")) {
-                popupCountInput = ui.textInput(card, 14, 98, popupWidth - 28, 32, "Count",
+                popupCountInput = ui.textInput(card, 14, 96, popupWidth - 28, 30, "Count",
                     popupCountValue == null ? "1" : popupCountValue);
+                listY = 134;
             }
-            int buttonY = popupMode.equals("add-count-item") ? 144 : 102;
-            ui.button(card, 14, buttonY, popupWidth - 28, 30, "Add item", this::addItemFromPopup);
-            if (!popupError.isBlank()) ui.text(card, 14, buttonY + 36, popupWidth - 28,
+            int buttonY = popupHeight - 52;
+            int listHeight = Math.max(40, buttonY - listY - 8);
+            if (itemCatalogLoading || !itemCatalogLoaded && itemCatalogError.isBlank()) {
+                ui.text(card, 18, listY + 8, popupWidth - 36, "Loading items...", GuideEditorUi.MUTED);
+            } else if (!itemCatalogError.isBlank()) {
+                ui.text(card, 18, listY + 8, popupWidth - 36,
+                    "Could not load items: " + itemCatalogError, GuideEditorUi.DANGER);
+            } else if (popupInputValue == null || popupInputValue.isBlank()) {
+                ui.text(card, 18, listY + 8, popupWidth - 36,
+                    "Type to search item names and IDs.", GuideEditorUi.MUTED);
+            } else {
+                List<ItemCatalogStore.Item> matches = matchingPopupItems();
+                if (matches.isEmpty()) {
+                    ui.text(card, 18, listY + 8, popupWidth - 36, "No matching items.", GuideEditorUi.MUTED);
+                } else {
+                    ScrollComponent resultScroll = ui.scroll(card, 14, listY, popupWidth - 28, listHeight);
+                    UIContainer resultContent = new UIContainer();
+                    resultContent.setX(new PixelConstraint(0));
+                    resultContent.setY(new PixelConstraint(0));
+                    resultContent.setWidth(new PixelConstraint(popupWidth - 42));
+                    resultContent.setHeight(new PixelConstraint(matches.size() * 36));
+                    resultScroll.addChild(resultContent);
+                    resultScroll.scrollTo(0,
+                        Math.max(0, (popupSelectedResultIndex + 1) * 36 - listHeight), false);
+                    for (int i = 0; i < matches.size(); i++) {
+                        ItemCatalogStore.Item item = matches.get(i);
+                        int rowY = i * 36;
+                        UIBlock row = ui.panel(resultContent, 0, rowY, popupWidth - 46, 34,
+                            i == popupSelectedResultIndex ? GuideEditorUi.SELECTED : GuideEditorUi.BUTTON);
+                        ui.text(row, 8, 2, popupWidth - 62, item.name(), GuideEditorUi.TEXT);
+                        UIText idLabel = ui.text(row, 8, 18, popupWidth - 62, item.id(), GuideEditorUi.MUTED);
+                        idLabel.setTextScale(new PixelConstraint(0.75f));
+                        row.onMouseClickConsumer(event -> choosePopupItem(item));
+                    }
+                }
+            }
+            ui.button(card, 14, buttonY, popupWidth - 28, 30, "Add item", this::confirmAddItemFromPopup);
+            if (!popupError.isBlank()) ui.text(card, 14, popupHeight - 18, popupWidth - 28,
                 popupError, GuideEditorUi.DANGER);
         } else if (popupMode.equals("new-bingo")) {
             ui.button(card, 14, 54, popupWidth - 28, 32, "Start a blank guide", this::createGuide);
@@ -2323,8 +2465,8 @@ public final class GuideEditorScreen extends WindowScreen {
         }
     }
 
-    private void autosaveDraft() {
-        if (draft == null || !editorInitialized) return;
+    private boolean autosaveDraft() {
+        if (draft == null || !editorInitialized) return true;
         try {
             if (fileName == null) {
                 String base = safeBaseName(draft.name()) + "-draft";
@@ -2338,11 +2480,23 @@ public final class GuideEditorScreen extends WindowScreen {
             GuideDraftStore.save(fileName, draft);
             if (project != null) GuideProjectStore.save(fileName, project, draft);
             setSaveState("Saved");
+            return true;
         } catch (IOException | RuntimeException exception) {
             setSaveState("Save failed");
             setStatus("Autosave failed: " +
                 (exception.getMessage() == null ? "unknown error" : exception.getMessage()), true);
+            return false;
         }
+    }
+
+    private boolean saveBeforeClosing() {
+        persistMetadataInput();
+        return autosaveDraft();
+    }
+
+    private void closeEditor() {
+        if (draft != null && !saveBeforeClosing()) return;
+        Client.MINECRAFT.setScreenAndShow(null);
     }
 
     private void setSaveState(String value) {
@@ -2353,8 +2507,11 @@ public final class GuideEditorScreen extends WindowScreen {
         }
     }
 
-    private void confirmLeave() {
-        Client.MINECRAFT.setScreenAndShow(new GuideLeaveConfirmScreen(this));
+    @Override
+    public void onClose() {
+        if (draft != null && !saveBeforeClosing()) {
+            Client.MINECRAFT.setScreenAndShow(this);
+        }
     }
 
     private void saveAs() {
@@ -2576,8 +2733,7 @@ public final class GuideEditorScreen extends WindowScreen {
         boolean control = Client.MINECRAFT.hasControlDown();
         if (keyCode == InputConstants.KEY_ESCAPE) {
             if (!popupMode.isEmpty()) showPopup("");
-            else if (draft == null) Client.MINECRAFT.setScreenAndShow(null);
-            else confirmLeave();
+            else closeEditor();
             return;
         }
         if ((typedChar == '\n' || typedChar == '\r') && popupMode.equals("group-name")) {
@@ -2588,8 +2744,34 @@ public final class GuideEditorScreen extends WindowScreen {
             saveStepTheme();
             return;
         }
+        boolean addItemPopup = popupMode.equals("add-count-item") || popupMode.equals("add-list-item");
+        if (addItemPopup && getWindow().getFocusedComponent() == popupInput) {
+            if (keyCode == InputConstants.KEY_UP || keyCode == InputConstants.KEY_DOWN) {
+                moveItemSearchSelection(keyCode == InputConstants.KEY_UP ? -1 : 1);
+                return;
+            }
+            if (keyCode == InputConstants.KEY_RETURN || typedChar == '\n' || typedChar == '\r') {
+                chooseCurrentPopupItem();
+                return;
+            }
+        }
+        if (popupMode.equals("add-count-item") &&
+            getWindow().getFocusedComponent() == popupCountInput &&
+            (keyCode == InputConstants.KEY_RETURN || typedChar == '\n' || typedChar == '\r')) {
+            addItemFromPopup();
+            return;
+        }
         if (keyCode == InputConstants.KEY_TAB) {
             ui.focusNext(Client.MINECRAFT.hasShiftDown());
+            return;
+        }
+        if (addItemPopup && (getWindow().getFocusedComponent() == popupInput ||
+            getWindow().getFocusedComponent() == popupCountInput)) {
+            String oldPopupQuery = popupInput == null ? null : popupInput.getText();
+            super.onKeyPressed(keyCode, typedChar, modifiers);
+            if (popupInput != null && !java.util.Objects.equals(oldPopupQuery, popupInput.getText())) {
+                onItemSearchChanged();
+            }
             return;
         }
         if ((typedChar == '\n' || typedChar == '\r') && ui.activateFocused()) return;

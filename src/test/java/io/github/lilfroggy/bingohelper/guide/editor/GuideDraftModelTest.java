@@ -18,6 +18,7 @@ public final class GuideDraftModelTest {
         rejectsUnsafeDraftFileNames();
         neuItemRecordsKeepExactIDsAndCleanDisplayNames();
         neuCatalogIncludesVanillaAndCanonicalizesVariants();
+        itemSearchMatchesWordsInAnyOrderAndRanksResults();
         quickActionsExpandOrderedStepsAsIndependentCopies();
         requirementSetsPreserveCompatibleItemMaps();
         guideEditsCanBeUndoneAndRedone();
@@ -182,6 +183,27 @@ public final class GuideDraftModelTest {
         assert ItemCatalogStore.searchItems(cached, "ROGUE_SWORD").stream()
             .anyMatch(item -> item.id().equals("ROGUE_SWORD"));
         assert ItemCatalogStore.searchItems(cached, "TEST").isEmpty();
+    }
+
+    private static void itemSearchMatchesWordsInAnyOrderAndRanksResults() {
+        List<ItemCatalogStore.Item> catalog = List.of(
+            new ItemCatalogStore.Item("OAK_SWORD", "Golden Oak Sword", List.of()),
+            new ItemCatalogStore.Item("OAK_LOG", "Oak Log", List.of()),
+            new ItemCatalogStore.Item("OAK", "Oak", List.of()),
+            new ItemCatalogStore.Item("LOG:2", "Birch Wood", List.of()),
+            new ItemCatalogStore.Item("BIRCH_LOG", "Birch Log", List.of()));
+
+        List<ItemCatalogStore.Item> oakMatches = ItemCatalogStore.searchItems(catalog, "oak");
+        assert oakMatches.stream().map(ItemCatalogStore.Item::id).toList()
+            .equals(List.of("OAK", "OAK_LOG", "OAK_SWORD"));
+
+        List<ItemCatalogStore.Item> birchLogMatches = ItemCatalogStore.searchItems(catalog, "birch log");
+        assert birchLogMatches.get(0).id().equals("BIRCH_LOG");
+        assert birchLogMatches.stream().anyMatch(item -> item.id().equals("LOG:2"));
+        assert ItemCatalogStore.searchItems(catalog, "log birch").stream()
+            .map(ItemCatalogStore.Item::id).collect(java.util.stream.Collectors.toSet())
+            .equals(birchLogMatches.stream().map(ItemCatalogStore.Item::id)
+                .collect(java.util.stream.Collectors.toSet()));
     }
 
     private static void addCachedItem(JsonArray items, String id, String name) {
