@@ -33,7 +33,7 @@ public class SupercraftStep extends Step implements ClientTickEndEvent, RenderSc
             if (info.done()) formatted = formatted.replace(placeholder, "&a(✔)");
             else formatted = formatted.replace(placeholder, "(" + info.count() + "/" + info.target() + ")");
         }
-        return formatted;
+        return replaceNamedItemProgress(formatted, items);
     }
 
     @Override

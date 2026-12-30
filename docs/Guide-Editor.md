@@ -5,6 +5,9 @@ Open the editor with `/bhedit`. Drafts are stored separately from the active gui
 progress. Use **Apply Guide** to replace the active guide. The confirmation explains that applying
 resets active progress and navigation.
 Press Escape or close the editor to save the open draft and its project metadata before exiting.
+Use **Export diagnostics** from the guide menu, `/bhdiagnostics`, or the config menu's **Export Diagnostics**
+button to copy a support report and save it under `config/bingohelper/diagnostics/`. The report includes
+mod/environment details, relevant latest-log lines, and recent crash reports.
 **Edit current guide** reopens the latest saved draft linked to the active guide, preserving its
 folders, Groups, titles, and notes. If the active guide changed since that draft was saved, choose
 whether to open the saved draft or start a fresh copy. **Start fresh copy** is a separate action and
@@ -102,6 +105,8 @@ Library metadata and templates are stored under `config/bingohelper/guides/libra
 **Places:** Open **Places** from the guide menu or the editor's place picker. The catalog supports
 manual places and cached imports from SkyHanni-REPO island graphs and `HoppityEggLocations.json`,
 NEU-REPO `constants/abiphone.json`, and local NEU `items/*_NPC.json` records.
+In the large step editor, **Waypoints** appears beside the navigation field and shows how many
+waypoint entries are saved on the selected step. It opens the waypoint list editor for that step.
 **Update Data** downloads current source records and reads local NPC records; later editor use can
 search cached entries offline and filter them by island.
 SkyHanni named nodes use their `Position`, `Name`, and `Tags` fields; NEU contacts without coordinates
@@ -144,6 +149,25 @@ waypoint and return to the editor. Names, coordinates, radius, and beam visibili
 The existing waypoint format has no dimension field, so captures use the active client world and
 display its dimension while capturing without adding a non-runtime JSON property.
 
+**Small in-world step editor:** F9 capture and Add/Edit/Insert live routes open the compact step
+editor. It has a step title, captured-information list, a 4-column objective grid, item search,
+quantity/value fields, editable objective/result rows, prerequisites, command, and navigate-to fields.
+Enchant and Reforge objectives show their enchantment/level or reforge-name input directly below the
+item search, above the item results.
+Click an objective/result row to edit it or remove it. New objectives in a step must use the same type;
+for example, multiple **BUY** items are saved together in the step's existing `items` map with their
+individual quantities, not as prerequisite steps. Use the prerequisite editor when prerequisite steps
+are intended. Choosing a step type in the main Add Step browser preselects that objective in the small
+editor. `STORE` and `RETRIEVE` use the existing runtime item arrays, and captured targets can be edited
+by entity type and position. **Highlight mob type** is an optional step-level setting independent of
+the objective; search and select a mob type to make matching entities glow while that step is active.
+The searchable suggestions use entity names and IDs, and the runtime receives the entity's display
+name for matching. Existing entity outlines are preserved when editing objectives. Save closes the
+small editor and returns to the big editor.
+
+**F9 capture preview:** The capture preview is a responsive card using one, two, or three columns
+according to window width. Captured labels and details wrap without changing the big-editor layout.
+
 **Enchant/reforge requirements:** Their step editor includes **Item requirements…**. Search the
 player's current inventory or cached NEU item index by item name or exact ID; select results (which
 store the exact SkyBlock ID), or enter an ID manually. The item browser scans the local
@@ -172,6 +196,9 @@ they never activate steps or alter the draft. **Full Guide** displays the comple
 and the selected-step view includes commands, navigation, waypoint, and highlighting configuration.
 
 **Validation:** **Validate** and **Export** show blocking errors separately from advisory warnings.
+The validation/export screen includes a **Diagnostics** button and clicking an **ERROR** row copies
+the error text to the clipboard. Diagnostics are also copied and saved under
+`config/bingohelper/diagnostics/`.
 Schema failures and item IDs absent from an available local item catalog block export; use
 **Confirm unknown IDs** only when the item catalog is out of date, or update the catalog. Confirmed
 IDs are stored in the project sidecar by stable step identity. Warnings include unverified item IDs

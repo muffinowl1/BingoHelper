@@ -9,6 +9,7 @@ import gg.essential.universal.UKeyboard;
 import io.github.lilfroggy.bingohelper.Client;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import com.mojang.blaze3d.platform.InputConstants;
 
@@ -48,27 +49,36 @@ final class GuideDraftListScreen extends WindowScreen {
         ui.text(null, 14, 14, width - 28, "SAVED DRAFTS", GuideEditorUi.TEXT);
         ui.text(null, 14, 38, width - 28, "Opening a draft does not change the active guide.", GuideEditorUi.MUTED);
 
-        int contentWidth = Math.max(100, Math.min(620, width - 32));
+        int columns = width >= 900 ? 3 : (width >= 560 ? 2 : 1);
+        int contentWidth = Math.max(100, Math.min(columns == 3 ? 900 : (columns == 2 ? 660 : 620), width - 32));
         int x = (width - contentWidth) / 2;
         int listHeight = Math.max(60, height - 156);
         ScrollComponent scroll = ui.scroll(null, x, 66, contentWidth, listHeight);
         UIContainer content = new UIContainer();
         content.setX(new PixelConstraint(0));
         content.setY(new PixelConstraint(0));
-        content.setWidth(new PixelConstraint(contentWidth - 16));
-        content.setHeight(new PixelConstraint(Math.max(1, drafts.size() * 48)));
+        content.setWidth(new PixelConstraint(contentWidth));
         scroll.addChild(content);
+        int gap = 6;
+        int boxWidth = Math.max(120, (contentWidth - gap * (columns - 1)) / columns);
+        int rowHeight = 38;
         for (int i = 0; i < drafts.size(); i++) {
             Path file = drafts.get(i);
             String name = file.getFileName().toString();
             boolean isSelected = file.equals(selected);
-            ui.button(content, 2, i * 48, contentWidth - 34, 42,
-                (isSelected ? "●  " : "") + name, () -> {
+            String displayName = (isSelected ? "●  " : "") + name;
+            String wrappedName = wrapDraftName(displayName, boxWidth - 16);
+            int column = i % columns;
+            int row = i / columns;
+            ui.box(content, column * (boxWidth + gap), row * (rowHeight + gap), boxWidth, rowHeight, wrappedName,
+                isSelected ? GuideEditorUi.SELECTED : GuideEditorUi.BUTTON, () -> {
                     selected = file;
                     confirmDelete = false;
                     buildUi();
                 });
         }
+        int rowCount = drafts.isEmpty() ? 0 : (drafts.size() + columns - 1) / columns;
+        content.setHeight(new PixelConstraint(Math.max(1, rowCount * (rowHeight + gap))));
         if (drafts.isEmpty()) {
             ui.text(null, x, 74, contentWidth, "No local drafts yet.", GuideEditorUi.MUTED);
         }
@@ -82,6 +92,34 @@ final class GuideDraftListScreen extends WindowScreen {
         ui.button(null, actionX + buttonWidth + 8, y, buttonWidth, 26,
             confirmDelete ? "Confirm Delete" : "Delete", this::delete);
         ui.button(null, actionX + (buttonWidth + 8) * 2, y, buttonWidth, 26, "Back", this::cancel);
+    }
+
+    private String wrapDraftName(String value, int maximumWidth) {
+        if (value.isBlank()) return "";
+        List<String> lines = new ArrayList<>();
+        String remaining = value.trim();
+        while (!remaining.isEmpty()) {
+            if (ui.textWidth(remaining) <= maximumWidth) {
+                lines.add(remaining);
+                break;
+            }
+            int split = -1;
+            for (int i = 1; i < remaining.length(); i++) {
+                if (ui.textWidth(remaining.substring(0, i)) > maximumWidth) break;
+                if (Character.isWhitespace(remaining.charAt(i - 1))) split = i;
+            }
+            if (split <= 0) {
+                int end = 1;
+                while (end < remaining.length()
+                    && ui.textWidth(remaining.substring(0, end + 1)) <= maximumWidth) {
+                    end++;
+                }
+                split = end;
+            }
+            lines.add(remaining.substring(0, split).trim());
+            remaining = remaining.substring(split).trim();
+        }
+        return String.join("\n", lines);
     }
 
     private void open() {

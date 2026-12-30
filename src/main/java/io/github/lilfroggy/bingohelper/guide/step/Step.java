@@ -13,6 +13,7 @@ import io.github.lilfroggy.bingohelper.messages.Messages;
 
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import org.jetbrains.annotations.Nullable;
 
@@ -24,15 +25,36 @@ import io.github.lilfroggy.bingohelper.util.Logger;
 import io.github.lilfroggy.bingohelper.util.Scheduler;
 import io.github.lilfroggy.bingohelper.util.Skyblock;
 import io.github.lilfroggy.bingohelper.util.render.GlowingEntities;
+import io.github.lilfroggy.bingohelper.util.item.HasList;
 
 public abstract class Step {
     protected static final Minecraft CLIENT = Minecraft.getInstance();
+    private static final Pattern ITEM_COUNT_LINE_SUFFIX = Pattern.compile(
+        "(?m)(\\((?:\\d+(?:,\\d{3})*/\\d+(?:,\\d{3})*|(?:&[0-9a-fk-or])*✔)\\))[ \\t]+of[ \\t]+\\d+(?:,\\d{3})*[ \\t]*$");
 
     protected abstract String locallyFormatted();
     protected abstract void onInit();
     protected abstract void onReset();
     protected abstract void onActivate();
     protected abstract void onDeactivate();
+
+    public static String replaceNamedItemProgress(String formatted, HasList items) {
+        String result = formatted;
+        for (var entry : items.entrySet()) {
+            var info = entry.getValue();
+            String replacement = info.done()
+                ? "&a✔"
+                : info.count() + "/" + info.target();
+            int placeholder = result.indexOf("%n%");
+            if (placeholder < 0) break;
+            result = result.substring(0, placeholder) + replacement + result.substring(placeholder + 3);
+        }
+        return removeLiteralItemCountSuffix(result);
+    }
+
+    public static String removeLiteralItemCountSuffix(String formatted) {
+        return formatted == null ? "" : ITEM_COUNT_LINE_SUFFIX.matcher(formatted).replaceAll("$1");
+    }
 
     private boolean isActive;
     private boolean isComplete;
@@ -127,6 +149,7 @@ public abstract class Step {
         String formatted = locallyFormatted()
             .replaceAll("%visitIsland%", Config.visitIsland);
 
+        formatted = removeLiteralItemCountSuffix(formatted);
         return isPriority ? ChatLib.toBold(formatted) : formatted;
     }
 

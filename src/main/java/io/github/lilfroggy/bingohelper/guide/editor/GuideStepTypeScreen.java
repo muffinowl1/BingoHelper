@@ -44,11 +44,16 @@ final class GuideStepTypeScreen extends WindowScreen {
         content.setX(new PixelConstraint(0));
         content.setY(new PixelConstraint(0));
         content.setWidth(new PixelConstraint(contentWidth - 16));
-        content.setHeight(new PixelConstraint(GuideStepType.values().length * 58));
+        int columns = contentWidth >= 540 ? 3 : contentWidth >= 360 ? 2 : 1;
+        int columnWidth = Math.max(100, (contentWidth - 16 - (columns - 1) * 8) / columns);
+        int rows = (GuideStepType.values().length + columns - 1) / columns;
+        content.setHeight(new PixelConstraint(rows * 58));
         scroll.addChild(content);
         for (int i = 0; i < GuideStepType.values().length; i++) {
             GuideStepType type = GuideStepType.values()[i];
-            ui.option(content, 2, i * 58, contentWidth - 34, 52,
+            int column = i % columns;
+            int row = i / columns;
+            ui.option(content, 2 + column * (columnWidth + 8), row * 58, columnWidth - 4, 52,
                 type.label, type.description, () -> onSelect.accept(type));
         }
         ui.button(null, width - 100, height - footer + 8, 88, 28, "Cancel", this::cancel);

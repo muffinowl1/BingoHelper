@@ -17,6 +17,7 @@ public class CommandHandler {
         registerCommand(new BhHudCommand());
         registerCommand(new BhImportCommand());
         registerCommand(new BhExportCommand());
+        registerCommand(new BhDiagnosticsCommand());
         registerCommand(new BhSkipCommand());
         registerCommand(new BhBackCommand());
         registerCommand(new BhResetCommand());

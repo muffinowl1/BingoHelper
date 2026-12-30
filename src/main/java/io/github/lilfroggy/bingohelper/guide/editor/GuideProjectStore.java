@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -705,7 +706,49 @@ public final class GuideProjectStore {
         JsonObject value = metadata.getAsJsonObject(stepId);
         if (!value.has("theme")) value.add("theme", defaultTheme());
         if (!value.has("confirmedUnknownItemIds")) value.add("confirmedUnknownItemIds", new JsonArray());
+        if (!value.has("prerequisiteMode")) value.addProperty("prerequisiteMode", "inline");
+        if (!value.has("existingPrerequisiteStepIds")) value.add("existingPrerequisiteStepIds", new JsonArray());
         return value;
+    }
+
+    public static String prerequisiteMode(JsonObject project, String stepId) {
+        if (project == null) return "inline";
+        JsonObject metadata = stepMetadata(project, stepId);
+        if (!metadata.has("prerequisiteMode")) return "inline";
+        String mode = metadata.get("prerequisiteMode").getAsString();
+        return Set.of("inline", "nested", "existingStepIds").contains(mode) ? mode : "inline";
+    }
+
+    public static List<String> existingPrerequisiteStepIds(JsonObject project, String stepId) {
+        if (project == null) return List.of();
+        JsonObject metadata = stepMetadata(project, stepId);
+        if (!metadata.has("existingPrerequisiteStepIds") ||
+            !metadata.get("existingPrerequisiteStepIds").isJsonArray()) return List.of();
+        List<String> ids = new ArrayList<>();
+        for (JsonElement element : metadata.getAsJsonArray("existingPrerequisiteStepIds")) {
+            if (element.isJsonPrimitive() && element.getAsJsonPrimitive().isString()) {
+                ids.add(element.getAsString());
+            }
+        }
+        return List.copyOf(ids);
+    }
+
+    public static void setPrerequisiteMetadata(JsonObject project, String stepId, String mode,
+                                               List<String> existingStepIds) {
+        if (project == null || stepId == null || stepId.isBlank()) return;
+        if (!Set.of("inline", "nested", "existingStepIds").contains(mode)) {
+            throw new IllegalArgumentException("Unknown prerequisite mode.");
+        }
+        JsonObject metadata = stepMetadata(project, stepId);
+        metadata.addProperty("prerequisiteMode", mode);
+        JsonArray ids = new JsonArray();
+        Set<String> unique = new LinkedHashSet<>();
+        if (existingStepIds != null) {
+            for (String id : existingStepIds) {
+                if (id != null && !id.isBlank() && !id.equals(stepId) && unique.add(id)) ids.add(id);
+            }
+        }
+        metadata.add("existingPrerequisiteStepIds", ids);
     }
 
     public static void updateStepMetadata(JsonObject project, String stepId, String title, String note) {
@@ -805,6 +848,31 @@ public final class GuideProjectStore {
                 if (!value.has("confirmedUnknownItemIds")) {
                     value.add("confirmedUnknownItemIds", new JsonArray());
                 }
+                if (!value.has("prerequisiteMode")) value.addProperty("prerequisiteMode", "inline");
+                if (!value.get("prerequisiteMode").isJsonPrimitive() ||
+                    !value.getAsJsonPrimitive("prerequisiteMode").isString()) {
+                    value.addProperty("prerequisiteMode", "inline");
+                }
+                if (!Set.of("inline", "nested", "existingStepIds")
+                    .contains(value.get("prerequisiteMode").getAsString())) {
+                    value.addProperty("prerequisiteMode", "inline");
+                }
+                if (!value.has("existingPrerequisiteStepIds") ||
+                    !value.get("existingPrerequisiteStepIds").isJsonArray()) {
+                    value.add("existingPrerequisiteStepIds", new JsonArray());
+                }
+                JsonArray references = value.getAsJsonArray("existingPrerequisiteStepIds");
+                JsonArray reconciled = new JsonArray();
+                Set<String> seen = new HashSet<>();
+                for (JsonElement reference : references) {
+                    if (reference.isJsonPrimitive() && reference.getAsJsonPrimitive().isString()) {
+                        String referenceId = reference.getAsString();
+                        if (!referenceId.equals(id) && valid.contains(referenceId) && seen.add(referenceId)) {
+                            reconciled.add(referenceId);
+                        }
+                    }
+                }
+                value.add("existingPrerequisiteStepIds", reconciled);
             }
         }
     }
@@ -841,6 +909,8 @@ public final class GuideProjectStore {
         metadata.addProperty("themeOverride", false);
         metadata.add("theme", defaultTheme());
         metadata.add("confirmedUnknownItemIds", new JsonArray());
+        metadata.addProperty("prerequisiteMode", "inline");
+        metadata.add("existingPrerequisiteStepIds", new JsonArray());
         return metadata;
     }
 
@@ -882,6 +952,29 @@ public final class GuideProjectStore {
                     if (!itemId.isJsonPrimitive() || !itemId.getAsJsonPrimitive().isString() ||
                         itemId.getAsString().isBlank()) {
                         throw new IllegalArgumentException("A confirmed item identity is malformed.");
+                    }
+                }
+            }
+            if (value.has("prerequisiteMode")) {
+                if (!stringProperty(value, "prerequisiteMode") ||
+                    !Set.of("inline", "nested", "existingStepIds")
+                        .contains(value.get("prerequisiteMode").getAsString())) {
+                    throw new IllegalArgumentException("Prerequisite mode is malformed.");
+                }
+            }
+            if (value.has("existingPrerequisiteStepIds")) {
+                if (!value.get("existingPrerequisiteStepIds").isJsonArray()) {
+                    throw new IllegalArgumentException("Existing prerequisite step identities are malformed.");
+                }
+                Set<String> seen = new HashSet<>();
+                for (JsonElement reference : value.getAsJsonArray("existingPrerequisiteStepIds")) {
+                    if (!reference.isJsonPrimitive() || !reference.getAsJsonPrimitive().isString()) {
+                        throw new IllegalArgumentException("An existing prerequisite step identity is malformed.");
+                    }
+                    String id = reference.getAsString();
+                    if (id.isBlank() || id.equals(entry.getKey()) ||
+                        !valid.contains(id) || !seen.add(id)) {
+                        throw new IllegalArgumentException("An existing prerequisite step identity is invalid.");
                     }
                 }
             }

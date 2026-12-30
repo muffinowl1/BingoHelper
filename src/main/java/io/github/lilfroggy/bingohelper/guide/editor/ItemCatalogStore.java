@@ -44,6 +44,39 @@ public final class ItemCatalogStore {
     private static final Pattern EXCLUDED_ID_SUFFIX = Pattern.compile("_(NPC|MONSTER|MOB|ENTITY)$");
     private static final Pattern EXCLUDED_NAME_SUFFIX = Pattern.compile("\\s*\\((NPC|MONSTER|MOB|ENTITY)\\)$",
         Pattern.CASE_INSENSITIVE);
+    private static final Map<String, String> LEGACY_VARIANT_NAMES = Map.ofEntries(
+        Map.entry("INK_SACK:3", "Cocoa Beans"),
+        Map.entry("INK_SACK:4", "Lapis Lazuli"),
+        Map.entry("INK_SACK:15", "Bone Meal"),
+        Map.entry("LOG:0", "Oak Wood"),
+        Map.entry("LOG:1", "Spruce Wood"),
+        Map.entry("LOG:2", "Birch Wood"),
+        Map.entry("LOG:3", "Jungle Wood"),
+        Map.entry("LOG_2:0", "Acacia Wood"),
+        Map.entry("LOG_2:1", "Dark Oak Wood"),
+        Map.entry("SAPLING:0", "Oak Sapling"),
+        Map.entry("SAPLING:1", "Spruce Sapling"),
+        Map.entry("SAPLING:2", "Birch Sapling"),
+        Map.entry("SAPLING:3", "Jungle Sapling"),
+        Map.entry("SAPLING:4", "Acacia Sapling"),
+        Map.entry("SAPLING:5", "Dark Oak Sapling"),
+        Map.entry("WOOL:0", "White Wool"),
+        Map.entry("WOOL:1", "Orange Wool"),
+        Map.entry("WOOL:2", "Magenta Wool"),
+        Map.entry("WOOL:3", "Light Blue Wool"),
+        Map.entry("WOOL:4", "Yellow Wool"),
+        Map.entry("WOOL:5", "Lime Wool"),
+        Map.entry("WOOL:6", "Pink Wool"),
+        Map.entry("WOOL:7", "Gray Wool"),
+        Map.entry("WOOL:8", "Light Gray Wool"),
+        Map.entry("WOOL:9", "Cyan Wool"),
+        Map.entry("WOOL:10", "Purple Wool"),
+        Map.entry("WOOL:11", "Blue Wool"),
+        Map.entry("WOOL:12", "Brown Wool"),
+        Map.entry("WOOL:13", "Green Wool"),
+        Map.entry("WOOL:14", "Red Wool"),
+        Map.entry("WOOL:15", "Black Wool")
+    );
 
     private ItemCatalogStore() {}
 
@@ -74,16 +107,21 @@ public final class ItemCatalogStore {
             String searchable = name + " " + id;
             if (words.stream().allMatch(searchable::contains)) results.add(item);
         }
-        results.sort(Comparator.comparingInt(item -> searchRank(item, needle)));
+        results.sort(Comparator
+            .comparingInt((Item item) -> searchRank(item, needle))
+            .thenComparingInt(item -> normalizeItemId(item.id()).length())
+            .thenComparing(item -> normalizeItemId(item.id()).toLowerCase(Locale.ROOT)));
         return results;
     }
 
     private static int searchRank(Item item, String needle) {
         String id = normalizeItemId(item.id()).toLowerCase(Locale.ROOT);
         String name = cleanName(item.name()).toLowerCase(Locale.ROOT);
-        if (id.equals(needle) || name.equals(needle)) return 0;
-        if (name.startsWith(needle)) return 1;
-        return 2;
+        if (id.equals(needle)) return 0;
+        if (name.equals(needle)) return 1;
+        if (id.startsWith(needle)) return 2;
+        if (name.startsWith(needle)) return 3;
+        return 4;
     }
 
     public static boolean hasCachedCatalog() {
@@ -91,7 +129,10 @@ public final class ItemCatalogStore {
     }
 
     public static List<String> loreFor(String id) throws IOException {
-        for (Item item : search(id)) if (item.id().equals(id)) return item.lore();
+        String normalized = normalizeItemId(id);
+        for (Item item : search(id)) {
+            if (normalizeItemId(item.id()).equals(normalized)) return item.lore();
+        }
         return List.of();
     }
 
@@ -225,6 +266,26 @@ public final class ItemCatalogStore {
 
     static String normalizeItemId(String id) {
         return OLD_VARIANT_SUFFIX.matcher(id.trim()).replaceFirst(":$1");
+    }
+
+    public static String displayName(String id) {
+        String normalized = normalizeItemId(id == null ? "" : id);
+        try {
+            for (Item item : search(normalized)) {
+                if (normalizeItemId(item.id()).equalsIgnoreCase(normalized)) return item.name();
+            }
+        } catch (IOException ignored) {
+        }
+        String known = LEGACY_VARIANT_NAMES.get(normalized.toUpperCase(Locale.ROOT));
+        if (known != null) return known;
+        String title = normalized.replace('_', ' ').toLowerCase(Locale.ROOT);
+        StringBuilder result = new StringBuilder(title.length());
+        boolean capitalize = true;
+        for (char character : title.toCharArray()) {
+            result.append(capitalize ? Character.toUpperCase(character) : character);
+            capitalize = character == ' ' || character == '-';
+        }
+        return result.toString();
     }
 
     private static boolean excludedCatalogEntry(String id, String name) {

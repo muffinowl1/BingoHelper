@@ -35,7 +35,7 @@ public class BuyStep extends Step implements MessageEvent, RenderScreenEvent {
             if (info.done()) formatted = formatted.replace(placeholder, "&a(✔)");
             else formatted = formatted.replace(placeholder, "(" + info.count() + "/" + info.target() + ")");
         }
-        return formatted;
+        return replaceNamedItemProgress(formatted, items);
     }
 
     @Override
@@ -101,8 +101,16 @@ public class BuyStep extends Step implements MessageEvent, RenderScreenEvent {
             if (item.isEmpty()) continue;
             String id = ItemUtils.getId(item);
             if (id.isEmpty()) continue;
-            if (!items.contains(id)) continue;
             HasInfo itemInfo = items.get(id);
+            if (itemInfo == null) {
+                for (var entry : items.entrySet()) {
+                    if (ItemUtils.matchesId(item, entry.getKey())) {
+                        itemInfo = entry.getValue();
+                        break;
+                    }
+                }
+            }
+            if (itemInfo == null) continue;
 
             if (!itemInfo.done) {
                 if (title.equals("Shop Trading Options")) {

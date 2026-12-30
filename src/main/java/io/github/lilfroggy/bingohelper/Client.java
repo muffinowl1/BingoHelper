@@ -9,6 +9,7 @@ import io.github.lilfroggy.bingohelper.events.Events;
 import io.github.lilfroggy.bingohelper.features.PuzzlerSolver;
 import io.github.lilfroggy.bingohelper.guide.Guide;
 import io.github.lilfroggy.bingohelper.guide.editor.GuideEditorScreen;
+import io.github.lilfroggy.bingohelper.guide.editor.GuideCaptureService;
 import io.github.lilfroggy.bingohelper.update.UpdateManager;
 import io.github.lilfroggy.bingohelper.util.Bingo;
 import io.github.lilfroggy.bingohelper.util.KeyBindings;
@@ -68,6 +69,13 @@ public class Client implements ClientModInitializer {
             ScreenEvents.remove(screen).register((removedScreen) -> {
                 Events.CLOSE_SCREEN.invoke(listener -> listener.onScreenClose(removedScreen));
             });
+            ScreenKeyboardEvents.allowKeyPress(screen).register((currentScreen, event) -> {
+                if (event.input() == com.mojang.blaze3d.platform.InputConstants.KEY_F9 &&
+                    GuideCaptureService.handleScreenCaptureKey()) {
+                    return false;
+                }
+                return true;
+            });
             if (screen instanceof GuideEditorScreen editor) {
                 ScreenKeyboardEvents.allowKeyPress(screen).register((currentScreen, event) ->
                     !editor.handleKeybinding(event.input(), event.modifiers()));
@@ -83,6 +91,7 @@ public class Client implements ClientModInitializer {
         UpdateManager.init();
         PuzzlerSolver.init();
         Guide.init();
+        GuideCaptureService.init();
         Tablist.init();
         Scoreboard.init();
         MobTypes.init();

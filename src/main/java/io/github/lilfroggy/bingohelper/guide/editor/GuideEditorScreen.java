@@ -201,7 +201,8 @@ public final class GuideEditorScreen extends WindowScreen {
         ui.button(null, x, y + 190, menuWidth, 30, "Places",
             () -> Client.MINECRAFT.setScreenAndShow(new PlaceScreen(this, null)));
         ui.button(null, x, y + 228, menuWidth, 30, "Restore previous guide", this::restorePreviousGuide);
-        ui.button(null, x, y + 266, menuWidth, 30, "Close",
+        ui.button(null, x, y + 266, menuWidth, 30, "Export diagnostics", this::exportDiagnostics);
+        ui.button(null, x, y + 304, menuWidth, 30, "Close",
             () -> Client.MINECRAFT.setScreenAndShow(null));
         statusLabel = ui.text(null, x, height - 34, menuWidth, status,
             errorStatus ? GuideEditorUi.DANGER : GuideEditorUi.GOOD);
@@ -804,6 +805,12 @@ public final class GuideEditorScreen extends WindowScreen {
         ui.button(detailContent, margin + fieldWidth - placeWidth, cursorY, placeWidth,
             inputHeight, "Places", () -> showPopup("places"));
         cursorY += inputHeight + gap;
+        int waypointButtonWidth = ui.buttonWidth("Waypoints", designPx(116));
+        ui.text(detailContent, margin, cursorY + designPx(4),
+            fieldWidth - waypointButtonWidth - gap, waypointSummary(step), GuideEditorUi.MUTED);
+        ui.button(detailContent, margin + fieldWidth - waypointButtonWidth, cursorY,
+            waypointButtonWidth, inputHeight, "Waypoints", this::editWaypoints);
+        cursorY += inputHeight + gap;
         ui.text(detailContent, margin, cursorY, fieldWidth, "IN-GAME PREVIEW", GuideEditorUi.MUTED);
         cursorY += designPx(20);
         int previewHeight = designPx(142);
@@ -818,17 +825,17 @@ public final class GuideEditorScreen extends WindowScreen {
             cursorY += designPx(28);
         }
         int editWidth = ui.buttonWidth("More step fields", designPx(150));
-        int waypointsWidth = ui.buttonWidth("Waypoints", designPx(150));
+        int smallEditorWidth = ui.buttonWidth("Small editor", designPx(112));
         boolean wrapEditButtons = !isEnchantOrReforgeType(typeId) &&
-            editWidth + waypointsWidth + gap > fieldWidth;
+            editWidth + smallEditorWidth + gap > fieldWidth;
         if (!isEnchantOrReforgeType(typeId)) {
             ui.button(detailContent, margin, cursorY, editWidth, buttonHeight,
                 "More step fields", this::editSelected);
         }
-        ui.button(detailContent, !isEnchantOrReforgeType(typeId) && !wrapEditButtons
-                ? margin + editWidth + gap : margin,
-            cursorY + (wrapEditButtons ? buttonHeight + gap : 0), waypointsWidth, buttonHeight,
-            "Waypoints", this::editWaypoints);
+        int smallEditorX = wrapEditButtons || isEnchantOrReforgeType(typeId)
+            ? margin : margin + editWidth + gap;
+        ui.button(detailContent, smallEditorX, cursorY + (wrapEditButtons ? buttonHeight + gap : 0),
+            smallEditorWidth, buttonHeight, "Small editor", this::openSmallInWorldEditor);
         detailContent.setHeight(new PixelConstraint(Math.max(
             cursorY + (wrapEditButtons ? 2 * buttonHeight + gap : buttonHeight) + gap,
             designPx(180))));
@@ -1048,7 +1055,7 @@ public final class GuideEditorScreen extends WindowScreen {
         for (ItemCatalogStore.Item item : itemCatalog) {
             if (item.id().equalsIgnoreCase(normalizedId)) return item.name();
         }
-        return GuideInstructionFormatter.plainText(itemId.replace('_', ' '));
+        return ItemCatalogStore.displayName(normalizedId);
     }
 
     private void changeItemCount(String itemId, int delta) {
@@ -1663,9 +1670,13 @@ public final class GuideEditorScreen extends WindowScreen {
         }
         int itemCount = itemSummaryCount(step.get("items"));
         if (itemCount > 0 && isCountItemsType(typeId)) {
-            long lines = instruction.lines().filter(line -> line.contains("%n%")).count();
-            if (lines != itemCount) return "The instruction has " + lines +
-                " item-count lines for " + itemCount + " configured items.";
+            boolean instructionOverride = project != null &&
+                GuideProjectStore.stepMetadata(project, draft.stepId(index)).get("instructionOverride").getAsBoolean();
+            if (!instructionOverride) {
+                int placeholders = GuideInstructionFormatter.countItemPlaceholders(instruction);
+                if (placeholders != itemCount) return "The instruction has " + placeholders +
+                    " item-count placeholders for " + itemCount + " configured items.";
+            }
         }
         return null;
     }
@@ -1779,12 +1790,18 @@ public final class GuideEditorScreen extends WindowScreen {
             typeContent.setX(new PixelConstraint(0));
             typeContent.setY(new PixelConstraint(0));
             typeContent.setWidth(new PixelConstraint(popupWidth - 34));
-            typeContent.setHeight(new PixelConstraint(GuideStepType.values().length * 34));
+            int columns = popupWidth >= 540 ? 3 : popupWidth >= 360 ? 2 : 1;
+            int columnWidth = Math.max(100, (popupWidth - 42 - (columns - 1) * 6) / columns);
+            int rows = (GuideStepType.values().length + columns - 1) / columns;
+            typeContent.setHeight(new PixelConstraint(rows * 34));
             typeScroll.addChild(typeContent);
-            int row = 0;
-            for (GuideStepType type : GuideStepType.values()) {
-                int current = row++;
-                ui.button(typeContent, 2, current * 34, popupWidth - 42, 30, type.label,
+            GuideStepType[] types = GuideStepType.values();
+            for (int i = 0; i < types.length; i++) {
+                GuideStepType type = types[i];
+                int column = i % columns;
+                int row = i / columns;
+                ui.button(typeContent, 2 + column * (columnWidth + 6), row * 34,
+                    columnWidth - 2, 30, type.label,
                     () -> addStep(type));
             }
         } else if (popupMode.equals("capture")) {
@@ -2882,10 +2899,6 @@ public final class GuideEditorScreen extends WindowScreen {
         Client.MINECRAFT.setScreenAndShow(new GuideFolderScreen(this, this, project));
     }
 
-    JsonObject project() {
-        return project;
-    }
-
     String exportJson() {
         return project == null ? draft.toJson() : GuideProjectStore.exportJson(project, draft);
     }
@@ -3129,7 +3142,156 @@ public final class GuideEditorScreen extends WindowScreen {
         selectOnly(newIndex);
         setStatus(type.label + " step added.", false);
         rebuild();
-        Client.MINECRAFT.setScreenAndShow(this);
+        GuideLiveUpdater.applyDraft(draft, project, Guide.index(), Guide.index());
+        Client.MINECRAFT.setScreenAndShow(
+            new GuideInWorldStepEditorScreen(this, draft, newIndex));
+    }
+
+    void addCapturedWorldStep(JsonObject step, String title) {
+        ensureDraft();
+        draft.checkpoint();
+        int newIndex = selectedStep < 0 ? draft.steps().size() : selectedStep + 1;
+        draft.addStep(step, newIndex);
+        String stepId = draft.stepId(newIndex);
+        GuideProjectStore.updateStepMetadata(project, stepId, title, "");
+        GuideProjectStore.reconcile(project, draft);
+        selectOnly(newIndex);
+        setStatus("Captured step added: " + title, false);
+        rebuild();
+    }
+
+    int openCapturedWorldStep(JsonObject step, String title) {
+        int insertionIndex = -1;
+        try {
+            String content = Guide.raw;
+            if (content == null || content.isBlank()) content =
+                FileLib.read(GuideSaver.ACTIVE_SAVE_PATH, null);
+            if (content != null && !content.isBlank()) {
+                GuideDraft activeDraft = GuideDraft.parse(content);
+                activeDraft.root().getAsJsonObject("data").addProperty("stepIndex", 0);
+                GuideDraftStore.ActiveGuideMatch match = GuideDraftStore.findActiveGuideMatch(
+                    GuideDraftStore.DRAFT_DIRECTORY, GuideProjectStore.DIRECTORY, activeDraft).orElse(null);
+                if (match != null && !match.changed()) {
+                    draft = match.draft();
+                    project = match.project();
+                    fileName = match.path().getFileName().toString();
+                } else {
+                    draft = activeDraft;
+                    fileName = null;
+                    project = GuideProjectStore.create(draft);
+                    GuideProjectStore.setActiveGuideHash(project,
+                        GuideProjectStore.activeGuideHash(draft));
+                }
+                draft.attachProject(project);
+            } else {
+                ensureDraft();
+            }
+
+            draft.checkpoint();
+            insertionIndex = Guide.isValidIndex(Guide.index())
+                ? Guide.index() + 1 : draft.steps().size();
+            draft.addStep(step, insertionIndex);
+            String stepId = draft.stepId(insertionIndex);
+            GuideProjectStore.updateStepMetadata(project, stepId, title, "");
+            GuideProjectStore.reconcile(project, draft);
+            selectOnly(insertionIndex);
+            int activeIndex = Guide.isValidIndex(Guide.index()) ? Guide.index() : 0;
+
+            if (fileName == null) {
+                fileName = GuideDraftStore.saveNewUnique(
+                    GuideDraftStore.DRAFT_DIRECTORY,
+                    safeBaseName(draft.name()),
+                    draft).getFileName().toString();
+                GuideProjectStore.save(fileName, project, draft);
+                setSaveState("Saved");
+            } else {
+                GuideDraftStore.save(fileName, draft);
+                GuideProjectStore.save(fileName, project, draft);
+                setSaveState("Saved");
+            }
+            GuideLiveUpdater.applyDraft(draft, project, activeIndex, activeIndex);
+            setStatus("Captured step added after the current step: " + title, false);
+            rebuild();
+        } catch (IOException | RuntimeException exception) {
+            ensureDraft();
+            addCapturedWorldStep(step, title);
+            insertionIndex = selectedStep;
+            GuideLiveUpdater.applyDraft(draft, project, Guide.index(), Guide.index());
+            setStatus("Captured in a new draft: " +
+                (exception.getMessage() == null ? "could not open the active guide" : exception.getMessage()), true);
+        }
+        return insertionIndex;
+    }
+
+    int openLiveStep(int activeIndex) {
+        ensureDraft();
+        if (draft.steps().isEmpty() && io.github.lilfroggy.bingohelper.guide.Guide.raw != null) {
+            try {
+                draft = GuideDraft.parse(io.github.lilfroggy.bingohelper.guide.Guide.raw);
+                project = GuideProjectStore.create(draft);
+                draft.attachProject(project);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        selectOnly(draft.steps().isEmpty() ? -1 : Math.min(activeIndex, draft.steps().size() - 1));
+        setStatus("Live editing current step", false);
+        rebuild();
+        return selectedStep;
+    }
+
+    int insertLiveStepAfter(int activeIndex) {
+        ensureDraft();
+        if (draft.steps().isEmpty() && io.github.lilfroggy.bingohelper.guide.Guide.raw != null) {
+            try {
+                draft = GuideDraft.parse(io.github.lilfroggy.bingohelper.guide.Guide.raw);
+                project = GuideProjectStore.create(draft);
+                draft.attachProject(project);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        int index = draft.steps().isEmpty() ? 0 : Math.min(activeIndex + 1, draft.steps().size());
+        draft.checkpoint();
+        draft.addStep(GuideStepType.MESSAGE.createStep(), index);
+        GuideProjectStore.reconcile(project, draft);
+        selectOnly(index);
+        GuideLiveUpdater.applyDraft(draft, project, activeIndex, activeIndex);
+        saveDraftForEditor();
+        setStatus("Inserted step after current guide step", false);
+        rebuild();
+        return index;
+    }
+
+    private void ensureDraft() {
+        if (draft != null) return;
+        draft = GuideDraft.create("World Recording");
+        project = GuideProjectStore.create(draft);
+        draft.attachProject(project);
+    }
+
+    boolean saveDraftForEditor() {
+        if (draft == null) return true;
+        try {
+            if (fileName == null) {
+                String base = safeBaseName(draft.name()) + "-draft";
+                fileName = GuideDraftStore.saveNewUnique(GuideDraftStore.DRAFT_DIRECTORY, base, draft)
+                    .getFileName().toString();
+            } else {
+                GuideDraftStore.save(fileName, draft);
+            }
+            if (project != null) GuideProjectStore.save(fileName, project, draft);
+            setSaveState("Saved");
+            return true;
+        } catch (IOException | RuntimeException exception) {
+            setSaveState("Save failed");
+            setStatus("Autosave failed: " +
+                (exception.getMessage() == null ? "unknown error" : exception.getMessage()), true);
+            return false;
+        }
+    }
+
+    GuideDraft draftForEditor() {
+        ensureDraft();
+        return draft;
     }
 
     private void beginGuiRecording() {
@@ -3176,7 +3338,9 @@ public final class GuideEditorScreen extends WindowScreen {
         status = "Recorded " + capture.title() + (capture.slotIndex() == null ? "" : " slot " + capture.slotIndex()) + ". Edit the generated step to refine it.";
         errorStatus = false;
         rebuild();
-        Client.MINECRAFT.setScreenAndShow(this);
+        GuideLiveUpdater.applyDraft(draft, project, Guide.index(), Guide.index());
+        Client.MINECRAFT.setScreenAndShow(
+            new GuideInWorldStepEditorScreen(this, draft, newIndex));
     }
 
     void continueGuiRecording() {
@@ -3196,7 +3360,34 @@ public final class GuideEditorScreen extends WindowScreen {
             draft.checkpoint();
         }
         autosaveDraft();
-        Client.MINECRAFT.setScreenAndShow(new GuideStepEditorScreen(this, draft, selectedStep));
+        Client.MINECRAFT.setScreenAndShow(
+            new GuideInWorldStepEditorScreen(this, draft, selectedStep));
+    }
+
+    private void openSmallInWorldEditor() {
+        if (!hasSelection()) {
+            setStatus("Select a step before opening the small in-world editor.", true);
+            return;
+        }
+        autosaveDraft();
+        Client.MINECRAFT.setScreenAndShow(
+            new GuideInWorldStepEditorScreen(this, draft, selectedStep));
+    }
+
+    JsonObject project() {
+        return project;
+    }
+
+    private static String waypointSummary(JsonObject step) {
+        if (step == null || !step.has("waypoint") || !step.get("waypoint").isJsonObject()) {
+            return "WAYPOINTS: NONE";
+        }
+        JsonObject waypoint = step.getAsJsonObject("waypoint");
+        if (!waypoint.has("list") || !waypoint.get("list").isJsonArray()) {
+            return "WAYPOINTS: NONE";
+        }
+        int count = waypoint.getAsJsonArray("list").size();
+        return count == 0 ? "WAYPOINTS: NONE" : "WAYPOINTS: " + count + " SAVED";
     }
 
     private void editWaypoints() {
@@ -3549,7 +3740,7 @@ public final class GuideEditorScreen extends WindowScreen {
         }
     }
 
-    private boolean autosaveDraft() {
+    boolean autosaveDraft() {
         if (draft == null || !editorInitialized) return true;
         try {
             if (fileName == null) {
@@ -3692,6 +3883,16 @@ public final class GuideEditorScreen extends WindowScreen {
 
     private void exportGuide() {
         validateGuide();
+    }
+
+    private void exportDiagnostics() {
+        io.github.lilfroggy.bingohelper.util.DiagnosticExporter.Result result =
+            io.github.lilfroggy.bingohelper.util.DiagnosticExporter.export();
+        if (result.file() == null) {
+            setStatus("Could not export BingoHelper diagnostics.", true);
+            return;
+        }
+        setStatus("Diagnostics copied and saved: " + result.file(), false);
     }
 
     private void confirmApply() {

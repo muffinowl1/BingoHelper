@@ -49,6 +49,17 @@ final class GuideInstructionFormatter {
             .filter(line -> !line.isBlank()).findFirst().orElse("");
     }
 
+    static int countItemPlaceholders(String instruction) {
+        if (instruction == null || instruction.isBlank()) return 0;
+        int count = 0;
+        int fromIndex = 0;
+        while ((fromIndex = instruction.indexOf("%n%", fromIndex)) >= 0) {
+            count++;
+            fromIndex += 3;
+        }
+        return count;
+    }
+
     static String plainText(String value) {
         if (value == null) return "";
         return FORMATTING.matcher(value).replaceAll("")
@@ -58,9 +69,8 @@ final class GuideInstructionFormatter {
     private static void addItemLines(List<String> lines, JsonElement items, JsonObject theme) {
         if (items.isJsonObject()) {
             for (Map.Entry<String, JsonElement> entry : items.getAsJsonObject().entrySet()) {
-                String detail = detail(entry.getValue());
                 lines.add(color(theme, "item", "&9") + displayName(entry.getKey()) + " " +
-                    color(theme, "count", "&b") + "(%n%)" + detail);
+                    color(theme, "count", "&b") + "(%n%)");
             }
         } else if (items.isJsonArray()) {
             for (JsonElement element : items.getAsJsonArray()) {
@@ -75,30 +85,12 @@ final class GuideInstructionFormatter {
         return theme != null && theme.has(key) ? theme.get(key).getAsString() : fallback;
     }
 
-    private static String detail(JsonElement value) {
-        if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber()) {
-            return " &7of " + value.getAsString();
-        }
-        if (value.isJsonArray() && !value.getAsJsonArray().isEmpty()) {
-            return " &7" + String.join(", ", value.getAsJsonArray().asList().stream()
-                .filter(JsonElement::isJsonPrimitive).map(JsonElement::getAsString).toList());
-        }
-        return "";
-    }
-
     private static String stringValue(JsonObject step, String key) {
         return step.has(key) && step.get(key).isJsonPrimitive() ? step.get(key).getAsString() : "";
     }
 
     private static String displayName(String id) {
-        String normalized = id.replace('_', ' ').toLowerCase(Locale.ROOT);
-        StringBuilder result = new StringBuilder(normalized.length());
-        boolean capitalize = true;
-        for (char character : normalized.toCharArray()) {
-            result.append(capitalize ? Character.toUpperCase(character) : character);
-            capitalize = character == ' ' || character == '-';
-        }
-        return result.toString();
+        return ItemCatalogStore.displayName(id);
     }
 
     private static String titleCase(String text) {

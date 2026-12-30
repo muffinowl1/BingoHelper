@@ -85,21 +85,23 @@ final class GuidePrerequisitesScreen extends WindowScreen {
     private void addStep(GuideStepType type) {
         JsonArray list = prerequisites();
         int index = selected < 0 ? list.size() : selected + 1;
+        JsonObject nested = type.createStep();
         JsonArray result = new JsonArray();
         for (int i = 0; i <= list.size(); i++) {
-            if (i == index) result.add(type.createStep());
+            if (i == index) result.add(nested);
             if (i < list.size()) result.add(list.get(i));
         }
         step.add("prerequisites", result);
         selected = index;
-        buildUi();
-        Client.MINECRAFT.setScreenAndShow(this);
+        Client.MINECRAFT.setScreenAndShow(
+            new GuideInWorldStepEditorScreen(this, nested, this::buildUi));
     }
 
     private void edit() {
         if (!validSelection()) return;
         JsonObject nested = prerequisites().get(selected).getAsJsonObject();
-        Client.MINECRAFT.setScreenAndShow(new GuideStepEditorScreen(this, nested, this::buildUi));
+        Client.MINECRAFT.setScreenAndShow(
+            new GuideInWorldStepEditorScreen(this, nested, this::buildUi));
     }
 
     private void remove() {

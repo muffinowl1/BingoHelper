@@ -3,6 +3,7 @@ package io.github.lilfroggy.bingohelper.guide.editor;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
@@ -12,6 +13,8 @@ import java.util.Map;
 
 public final class GuideDraftModelTest {
     public static void main(String[] args) throws Exception {
+        smallInWorldEditorKeepsObjectivesInOneTopLevelStep();
+        smallInWorldEditorPreservesSharedRuntimeFields();
         createsAnEmptyGuideAtStepZero();
         editingOperationsPreserveOrderAndUnknownData();
         messageCriteriaCannotBeBlank();
@@ -47,10 +50,12 @@ public final class GuideDraftModelTest {
         noOpEditCheckpointsCanBeDiscardedSafely();
         togetherGroupsExportAtTheirLastCurrentIndex();
         togetherGroupsKeepExistingAsyncRequirements();
+        togetherGroupsPreservePrerequisiteCommands();
         togetherGroupsRecalculateAfterInsertionAndMovement();
         togetherGroupsReconcileAfterDeletion();
         togetherGroupsSurviveProjectReloadWithStableIdentities();
         invalidTogetherGroupsAreRejected();
+        prerequisiteModesPreserveGuideJsonAndStoreSafeSidecarLinks();
         editorGroupsRemainIndependentFromDoTogether();
         editorGroupsFollowPlaybackOrder();
         creatingFolderKeepsSelectedNeighboringStepsInPlaybackOrder();
@@ -64,6 +69,7 @@ public final class GuideDraftModelTest {
         editorGroupsKeepStableMembershipAfterReloadAndDeletion();
         editorGroupsCollapseNestAndPersistHierarchy();
         legacyDoTogetherMetadataMigrates();
+        itemPlaceholderCountingPreservesImportedInstructions();
         stepTitlesAndNotesGenerateOnlyEditorManagedInstructions();
         savedNotesCanBeSavedInsertedRenamedDeletedAndExported();
         generatedItemLinesKeepOrderAndRespectStepColors();
@@ -72,12 +78,64 @@ public final class GuideDraftModelTest {
         enchantStepItemsKeepDirectValuesAndValidate();
         unrecognizedEnchantReforgeValuesStillValidate();
         requirementSetsSupportEnchantAndReforgeItems();
+        recentNpcMessagesAreNewestFirstAndLimited();
+        namedItemProgressPlaceholderIsResolved();
+        chatCaptureSelectionTogglesToOneOrNone();
+        itemCountLineSuffixIsRemovedPrecisely();
+        smallInWorldEditorCleanTitlesAndInlinePrerequisites();
+        smallInWorldEditorReducedLayout();
+        smallInWorldEditorReplaceStepContents();
+        smallInWorldEditorAppliesCommandAndNavigationFields();
+        smallInWorldEditorBuildsEnchantAndReforgeObjectives();
+        smallInWorldEditorEditsObjectivesAndKeepsBuyItemsTogether();
+        smallInWorldEditorKeepsMultipleInlineObjectives();
+        smallInWorldEditorSaveUsesEditedTitle();
+        smallInWorldEditorPreselectsChosenStepType();
+        smallInWorldEditorCapturedTargetAndLocation();
+        smallInWorldEditorAddsIndependentMobHighlights();
+        smallInWorldEditorAreaSubAreaAndWarpObjectives();
+        guideDraftRepairsMalformedCapturedPrerequisites();
     }
 
     private static JsonObject messageStep() {
         JsonObject step = GuideStepType.MESSAGE.createStep();
         step.addProperty("criteria", "Complete the task.");
         return step;
+    }
+
+    private static void smallInWorldEditorKeepsObjectivesInOneTopLevelStep() {
+        JsonObject original = GuideStepType.MESSAGE.createStep();
+        original.addProperty("instruction", "Old title");
+        var objectives = List.of(
+            GuideInWorldStepEditorModel.Objective.item("HAS", "ROGUE_SWORD", 1, ""),
+            GuideInWorldStepEditorModel.Objective.text("MESSAGE", "The dealer is ready")
+        );
+        JsonObject step = GuideInWorldStepEditorModel.buildStep(original, "Buy and wait", objectives);
+        assert step.get("type").getAsString().equals("has");
+        assert step.get("instruction").getAsString().equals("Buy and wait");
+        assert step.getAsJsonObject("items").get("ROGUE_SWORD").getAsInt() == 1;
+        assert step.getAsJsonArray("prerequisites").size() == 1;
+        JsonObject nested = step.getAsJsonArray("prerequisites").get(0).getAsJsonObject();
+        assert nested.get("type").getAsString().equals("message");
+        assert nested.get("criteria").getAsString().equals("The dealer is ready");
+    }
+
+    private static void smallInWorldEditorPreservesSharedRuntimeFields() {
+        JsonObject original = com.google.gson.JsonParser.parseString(
+            "{\"type\":\"area\",\"instruction\":\"Old\",\"area\":\"Dungeon\",\"navTo\":\"/warp dungeon\","
+            + "\"waypoint\":{\"position\":[1,2,3],\"radius\":4},"
+            + "\"async\":{\"effectiveAt\":5},\"futureField\":{\"keep\":true}}")
+            .getAsJsonObject();
+        var objectives = List.of(
+            GuideInWorldStepEditorModel.Objective.area("Dungeon", "/warp dungeon"),
+            GuideInWorldStepEditorModel.Objective.text("MESSAGE", "Welcome")
+        );
+        JsonObject step = GuideInWorldStepEditorModel.buildStep(original, "Enter and wait", objectives);
+        assert step.get("navTo").getAsString().equals("/warp dungeon");
+        assert step.get("waypoint").equals(original.get("waypoint"));
+        assert step.get("async").equals(original.get("async"));
+        assert step.get("futureField").equals(original.get("futureField"));
+        assert step.getAsJsonArray("prerequisites").size() == 1;
     }
 
     private static void createsAnEmptyGuideAtStepZero() {
@@ -200,6 +258,15 @@ public final class GuideDraftModelTest {
         assert item.name().equals("Aspect of the End");
         assert item.lore().equals(List.of("Sharpness V", "Damage: +100"));
         assert item.vanillaItemId().equals("minecraft:diamond_sword");
+
+        ItemCatalogStore.Item cocoa = ItemCatalogStore.parseNeuItem(
+            "{\"internalname\":\"INK_SACK-3\",\"displayname\":\"§6Cocoa Beans\",\"itemid\":\"cocoa_beans\"}");
+        assert cocoa.id().equals("INK_SACK:3") : cocoa.id();
+        assert cocoa.name().equals("Cocoa Beans") : cocoa.name();
+        assert ItemCatalogStore.displayName("INK_SACK:3").equals("Cocoa Beans");
+        assert ItemCatalogStore.displayName("LOG:2").equals("Birch Wood");
+        assert ItemCatalogStore.displayName("LOG-2").equals("Birch Wood");
+        assert ItemCatalogStore.displayName("WOOL:14").equals("Red Wool");
     }
 
     private static void neuCatalogIncludesVanillaAndCanonicalizesVariants() {
@@ -224,6 +291,8 @@ public final class GuideDraftModelTest {
             .anyMatch(item -> item.id().equals("LOG:2"));
         assert ItemCatalogStore.searchItems(cached, "INK_SACK:3").stream()
             .anyMatch(item -> item.id().equals("INK_SACK:3"));
+        assert ItemCatalogStore.searchItems(cached, "COCOA BEANS").stream()
+            .anyMatch(item -> item.id().equals("INK_SACK:3"));
         assert ItemCatalogStore.searchItems(cached, "ROGUE_SWORD").stream()
             .anyMatch(item -> item.id().equals("ROGUE_SWORD"));
         assert ItemCatalogStore.searchItems(cached, "TEST").isEmpty();
@@ -240,6 +309,8 @@ public final class GuideDraftModelTest {
         List<ItemCatalogStore.Item> oakMatches = ItemCatalogStore.searchItems(catalog, "oak");
         assert oakMatches.stream().map(ItemCatalogStore.Item::id).toList()
             .equals(List.of("OAK", "OAK_LOG", "OAK_SWORD"));
+        assert ItemCatalogStore.searchItems(catalog, "LOG:2").get(0).id().equals("LOG:2");
+        assert ItemCatalogStore.searchItems(catalog, "Birch Log").get(0).id().equals("BIRCH_LOG");
 
         List<ItemCatalogStore.Item> birchLogMatches = ItemCatalogStore.searchItems(catalog, "birch log");
         assert birchLogMatches.get(0).id().equals("BIRCH_LOG");
@@ -960,6 +1031,35 @@ public final class GuideDraftModelTest {
         assert exportedAsync.get("effectiveAt").getAsInt() == 2;
     }
 
+    private static void togetherGroupsPreservePrerequisiteCommands() {
+        GuideDraft draft = togetherDraft(2);
+        JsonObject prerequisite = JsonParser.parseString(
+            "{\"type\":\"message\",\"instruction\":\"Travel to the hub\","
+                + "\"criteria\":\"Welcome\",\"command\":\"/warp hub\"}")
+            .getAsJsonObject();
+        JsonArray prerequisites = new JsonArray();
+        prerequisites.add(prerequisite);
+        draft.step(0).add("prerequisites", prerequisites);
+
+        JsonObject reloaded = GuideDraft.parse(draft.toJson()).step(0)
+            .getAsJsonArray("prerequisites").get(0).getAsJsonObject();
+        assert reloaded.get("command").getAsString().equals("/warp hub");
+
+        JsonObject project = attachProject(draft);
+        draft.setDoTogether(List.of(0, 1));
+
+        JsonObject exportedPrerequisite = GuideProjectStore.exportGuide(project, draft)
+            .getAsJsonObject("data").getAsJsonArray("steps").get(0).getAsJsonObject()
+            .getAsJsonArray("prerequisites").get(0).getAsJsonObject();
+        assert exportedPrerequisite.get("command").getAsString().equals("/warp hub");
+
+        JsonObject edited = GuideInWorldStepEditorModel.buildStep(GuideStepType.MESSAGE.createStep(),
+            "Step 0", List.of(GuideInWorldStepEditorModel.Objective.text("MESSAGE", "Dialogue")),
+            List.of(prerequisite));
+        assert edited.getAsJsonArray("prerequisites").get(0).getAsJsonObject()
+            .get("command").getAsString().equals("/warp hub");
+    }
+
     private static void togetherGroupsRecalculateAfterInsertionAndMovement() {
         GuideDraft inserted = togetherDraft(4);
         JsonObject insertedProject = attachProject(inserted);
@@ -1438,6 +1538,26 @@ public final class GuideDraftModelTest {
         assert reopenedProject.getAsJsonArray("stepGroups").isEmpty();
     }
 
+    private static void itemPlaceholderCountingPreservesImportedInstructions() throws Exception {
+        assert GuideInstructionFormatter.countItemPlaceholders(
+            "Buy Rogue Sword (%n%) and Booster Cookie (%n%)") == 2;
+        assert GuideInstructionFormatter.countItemPlaceholders(
+            "&9Rogue Sword &b(%n%)\n&9Booster Cookie &b(%n%)") == 2;
+        assert GuideInstructionFormatter.countItemPlaceholders("Buy items") == 0;
+
+        GuideDraft draft = GuideDraft.create("Imported placeholders");
+        JsonObject step = GuideStepType.BUY.createStep();
+        step.addProperty("instruction", "Buy Rogue Sword (%n%) and Booster Cookie (%n%)");
+        JsonObject items = new JsonObject();
+        items.addProperty("ROGUE_SWORD", 1);
+        items.addProperty("BOOSTER_COOKIE", 1);
+        step.add("items", items);
+        draft.addStep(step, 0);
+        JsonObject project = GuideProjectStore.create(draft);
+
+        assert GuideProjectStore.stepMetadata(project, draft.stepId(0)).get("instructionOverride").getAsBoolean();
+    }
+
     private static void stepTitlesAndNotesGenerateOnlyEditorManagedInstructions() throws Exception {
         GuideDraft draft = GuideDraft.create("Generated instructions");
         JsonObject step = messageStep();
@@ -1500,7 +1620,7 @@ public final class GuideDraftModelTest {
         JsonObject exported = GuideProjectStore.exportGuide(project, draft);
         String instruction = exported.getAsJsonObject("data").getAsJsonArray("steps")
             .get(0).getAsJsonObject().get("instruction").getAsString();
-        assert instruction.equals("&dBuy a sword\n&aRogue Sword &e(%n%) &7of 2") : instruction;
+        assert instruction.equals("&dBuy a sword\n&aRogue Sword &e(%n%)") : instruction;
         assert !exported.getAsJsonObject("data").getAsJsonArray("steps")
             .get(0).getAsJsonObject().has("globalTheme");
         assert GuideDraftStore.validationErrors(GuideProjectStore.exportJson(project, draft)).isEmpty();
@@ -1569,8 +1689,8 @@ public final class GuideDraftModelTest {
 
         String instruction = GuideProjectStore.exportGuide(project, draft).getAsJsonObject("data")
             .getAsJsonArray("steps").get(0).getAsJsonObject().get("instruction").getAsString();
-        assert instruction.equals("&dBuy these items\n&aRogue Sword &e(%n%) &7of 2\n" +
-            "&aBooster Cookie &e(%n%) &7of 3") : instruction;
+        assert instruction.equals("&dBuy these items\n&aRogue Sword &e(%n%)\n" +
+            "&aBooster Cookie &e(%n%)") : instruction;
         assert GuideDraftStore.validationErrors(GuideProjectStore.exportJson(project, draft)).isEmpty();
     }
 
@@ -1742,5 +1862,404 @@ public final class GuideDraftModelTest {
             .get(1).getAsString().equals("Unbreaking III");
 
         assert GuideRequirementSetStore.fileName("Sword Enchants").equals("sword-enchants.json");
+    }
+
+    private static void recentNpcMessagesAreNewestFirstAndLimited() {
+        java.util.List<GuideCaptureService.EventRecord> events = java.util.List.of(
+            new GuideCaptureService.EventRecord(GuideCaptureService.Type.CHAT,
+                java.time.Instant.ofEpochSecond(1), "[NPC] Miner: old"),
+            new GuideCaptureService.EventRecord(GuideCaptureService.Type.CHAT,
+                java.time.Instant.ofEpochSecond(2), "[NPC] Miner: middle"),
+            new GuideCaptureService.EventRecord(GuideCaptureService.Type.CHAT,
+                java.time.Instant.ofEpochSecond(3), "[NPC] Miner: newest"),
+            new GuideCaptureService.EventRecord(GuideCaptureService.Type.CHAT,
+                java.time.Instant.ofEpochSecond(4), "  [npc] Miner: middle"));
+        java.util.List<String> recent = GuideCaptureService.recentNpcDialogue(events, 5);
+        assert recent.size() == 3 : recent;
+        assert recent.get(0).equals("[npc] Miner: middle");
+        assert recent.get(1).equals("[NPC] Miner: newest");
+        assert recent.get(2).equals("[NPC] Miner: old");
+
+        java.util.List<GuideCaptureService.EventRecord> chatEvents = java.util.List.of(
+            new GuideCaptureService.EventRecord(GuideCaptureService.Type.CHAT,
+                java.time.Instant.ofEpochSecond(1), "First"),
+            new GuideCaptureService.EventRecord(GuideCaptureService.Type.CHAT,
+                java.time.Instant.ofEpochSecond(3), "Newest"),
+            new GuideCaptureService.EventRecord(GuideCaptureService.Type.CHAT,
+                java.time.Instant.ofEpochSecond(2), "Middle"));
+        assert GuideCaptureService.recentChatDialogue(chatEvents, 5)
+            .equals(java.util.List.of("Newest", "Middle", "First"));
+    }
+
+    private static void namedItemProgressPlaceholderIsResolved() {
+        java.util.LinkedHashMap<String, io.github.lilfroggy.bingohelper.util.item.HasInfo> values =
+            new java.util.LinkedHashMap<>();
+        io.github.lilfroggy.bingohelper.util.item.HasInfo hyperion =
+            new io.github.lilfroggy.bingohelper.util.item.HasInfo(1);
+        hyperion.count = 0;
+        values.put("HYPERION", hyperion);
+        io.github.lilfroggy.bingohelper.util.item.HasList items =
+            new io.github.lilfroggy.bingohelper.util.item.HasList(values);
+        String resolved = io.github.lilfroggy.bingohelper.guide.step.Step
+            .replaceNamedItemProgress("&bHyperion &e(%n%)", items);
+        assert resolved.equals("&bHyperion &e(0/1)") : resolved;
+    }
+
+    private static void chatCaptureSelectionTogglesToOneOrNone() {
+        List<GuideCaptureService.ComponentSuggestion> suggestions = List.of(
+            new GuideCaptureService.ComponentSuggestion(
+                GuideCaptureService.Type.CHAT, "Chat 1", List.of(), false, "First"),
+            new GuideCaptureService.ComponentSuggestion(
+                GuideCaptureService.Type.CHAT, "Chat 2", List.of(), false, "Second"));
+        List<Boolean> selected = new java.util.ArrayList<>(List.of(false, false));
+
+        GuideCaptureService.toggleChatSelection(selected, suggestions, 0);
+        assert selected.equals(List.of(true, false));
+
+        GuideCaptureService.toggleChatSelection(selected, suggestions, 1);
+        assert selected.equals(List.of(false, true));
+
+        GuideCaptureService.toggleChatSelection(selected, suggestions, 1);
+        assert selected.equals(List.of(false, false));
+
+        List<GuideCaptureService.ComponentSuggestion> mixed = List.of(
+            new GuideCaptureService.ComponentSuggestion(
+                GuideCaptureService.Type.GUI, "GUI", List.of(), true, ""),
+            new GuideCaptureService.ComponentSuggestion(
+                GuideCaptureService.Type.CHAT, "Chat 1", List.of(), false, "First"),
+            new GuideCaptureService.ComponentSuggestion(
+                GuideCaptureService.Type.LOCATION, "Location", List.of(), true, ""));
+        List<Boolean> mixedSelected = new java.util.ArrayList<>(List.of(true, true, true));
+        GuideCaptureService.toggleChatSelection(mixedSelected, mixed, 1);
+        assert mixedSelected.equals(List.of(true, false, true));
+        GuideCaptureService.toggleChatSelection(mixedSelected, mixed, 1);
+        assert mixedSelected.equals(List.of(true, true, true));
+    }
+
+    private static void itemCountLineSuffixIsRemovedPrecisely() {
+        assert io.github.lilfroggy.bingohelper.guide.step.Step
+            .removeLiteralItemCountSuffix("Hyperion (0/1) of 1")
+            .equals("Hyperion (0/1)");
+        assert io.github.lilfroggy.bingohelper.guide.step.Step
+            .removeLiteralItemCountSuffix("Hyperion (0/1) of 1\nCollect the key")
+            .equals("Hyperion (0/1)\nCollect the key");
+        assert io.github.lilfroggy.bingohelper.guide.step.Step
+            .removeLiteralItemCountSuffix("Talk of 1 and keep (0/1) nearby")
+            .equals("Talk of 1 and keep (0/1) nearby");
+    }
+
+    private static void prerequisiteModesPreserveGuideJsonAndStoreSafeSidecarLinks() throws Exception {
+        GuideDraft draft = GuideDraft.create("Prerequisite modes");
+        JsonObject parent = JsonParser.parseString(
+            "{\"type\":\"has\",\"instruction\":\"Parent\",\"items\":{\"ROGUE_SWORD\":1}}").getAsJsonObject();
+        JsonObject existing = JsonParser.parseString(
+            "{\"type\":\"message\",\"instruction\":\"Talk to the dealer\",\"criteria\":\"Welcome\"}")
+            .getAsJsonObject();
+        draft.addStep(parent, 0);
+        draft.addStep(existing, 1);
+        JsonObject project = GuideProjectStore.create(draft);
+
+        JsonObject before = draft.step(0).deepCopy();
+        List<String> existingIds = List.of(draft.stepId(1));
+        GuideProjectStore.setPrerequisiteMetadata(project, draft.stepId(0),
+            "existingStepIds", existingIds);
+
+        assert draft.step(0).equals(before);
+        assert GuideProjectStore.prerequisiteMode(project, draft.stepId(0)).equals("existingStepIds");
+        assert GuideProjectStore.existingPrerequisiteStepIds(project, draft.stepId(0))
+            .equals(existingIds);
+
+        GuideProjectStore.setPrerequisiteMetadata(project, draft.stepId(0), "inline", List.of());
+        assert GuideProjectStore.prerequisiteMode(project, draft.stepId(0)).equals("inline");
+        assert GuideProjectStore.existingPrerequisiteStepIds(project, draft.stepId(0)).isEmpty();
+
+        GuideProjectStore.setPrerequisiteMetadata(project, draft.stepId(0), "nested", List.of());
+        assert GuideProjectStore.prerequisiteMode(project, draft.stepId(0)).equals("nested");
+
+        GuideDraft reopened = GuideDraft.parse(draft.toJson());
+        JsonObject reopenedProject = GuideProjectStore.parseProject(project.toString(), reopened);
+        assert GuideProjectStore.prerequisiteMode(reopenedProject, reopened.stepId(0)).equals("nested");
+    }
+
+    private static void smallInWorldEditorCleanTitlesAndInlinePrerequisites() {
+        JsonObject step = com.google.gson.JsonParser.parseString(
+            "{\"instruction\":\"&aRogue Sword &b(0/1) of 1\\nKeep this note\",\"type\":\"has\",\"items\":{\"ROGUE_SWORD\":1}}")
+            .getAsJsonObject();
+        assert GuideInWorldStepEditorModel.cleanTitle(step, "")
+            .equals("Rogue Sword");
+        assert GuideInWorldStepEditorModel.cleanTitle(step, "&6Clean title")
+            .equals("Clean title");
+        JsonObject prerequisite = com.google.gson.JsonParser.parseString(
+            "{\"type\":\"message\",\"instruction\":\"Enter the cave\",\"criteria\":\"Welcome\"}")
+            .getAsJsonObject();
+        JsonObject updated = GuideInWorldStepEditorModel.buildStep(step, "Clean title",
+            List.of(GuideInWorldStepEditorModel.Objective.item("HAS", "ROGUE_SWORD", 1, "")),
+            List.of(prerequisite));
+        assert updated.getAsJsonArray("prerequisites").size() == 1;
+        assert updated.getAsJsonArray("prerequisites").get(0).getAsJsonObject()
+            .get("criteria").getAsString().equals("Welcome");
+    }
+
+    private static void smallInWorldEditorReducedLayout() {
+        assert GuideInWorldStepEditorModel.OBJECTIVE_TYPES.size() == 16;
+        JsonObject step = GuideStepType.HAS.createStep();
+        step.addProperty("instruction", "Get the sword");
+        JsonObject updated = GuideInWorldStepEditorModel.buildStep(
+            step, "Get the sword",
+            List.of(GuideInWorldStepEditorModel.Objective.item(
+                "HAS", "ROGUE_SWORD", 1, "")));
+        assert updated.get("instruction").getAsString().equals("Get the sword");
+        assert updated.getAsJsonObject("items").get("ROGUE_SWORD").getAsInt() == 1;
+    }
+
+    private static void smallInWorldEditorReplaceStepContents() {
+        JsonObject target = JsonParser.parseString("{\"old\":1,\"instruction\":\"Old\"}")
+            .getAsJsonObject();
+        JsonObject source = JsonParser.parseString("{\"instruction\":\"New\",\"type\":\"has\",\"items\":{\"ROGUE_SWORD\":2}}")
+            .getAsJsonObject();
+
+        GuideInWorldStepEditorModel.replaceContents(target, source);
+
+        assert !target.has("old");
+        assert target.get("instruction").getAsString().equals("New");
+        assert target.getAsJsonObject("items").get("ROGUE_SWORD").getAsInt() == 2;
+    }
+
+    private static void smallInWorldEditorAppliesCommandAndNavigationFields() {
+        JsonObject step = JsonParser.parseString(
+            "{\"instruction\":\"Travel\",\"type\":\"area\",\"area\":\"Dungeon\",\"command\":\"/warp old\",\"navTo\":\"old\"}")
+            .getAsJsonObject();
+
+        GuideInWorldStepEditorModel.applyStepFields(step, "/warp dungeon", "Dungeon");
+
+        assert step.get("command").getAsString().equals("/warp dungeon");
+        assert step.get("navTo").getAsString().equals("Dungeon");
+
+        GuideInWorldStepEditorModel.applyStepFields(step, " ", " ");
+        assert !step.has("command");
+        assert !step.has("navTo");
+    }
+
+    private static void smallInWorldEditorBuildsEnchantAndReforgeObjectives() {
+        for (String type : List.of("ENCHANT", "REFORGE")) {
+            String value = type.equals("ENCHANT") ? "Sharpness V" : "Ancient";
+            JsonObject step = GuideInWorldStepEditorModel.buildStep(
+                new JsonObject(), type + " item",
+                List.of(GuideInWorldStepEditorModel.Objective.item(
+                    type, "ASPECT_OF_THE_END", 1, value)));
+
+            assert step.get("type").getAsString().equals(type.toLowerCase(java.util.Locale.ROOT));
+            assert step.getAsJsonObject("items").getAsJsonArray("ASPECT_OF_THE_END")
+                .get(0).getAsString().equals(value);
+            GuideInWorldStepEditorModel.Objective reopened =
+                GuideInWorldStepEditorModel.fromStep(step).get(0);
+            assert reopened.itemId().equals("ASPECT_OF_THE_END");
+            assert reopened.value().equals(value);
+        }
+    }
+
+    private static void smallInWorldEditorKeepsMultipleInlineObjectives() {
+        JsonObject original = JsonParser.parseString(
+            "{\"instruction\":\"Old\",\"type\":\"message\",\"criteria\":\"Old\"}")
+            .getAsJsonObject();
+        List<GuideInWorldStepEditorModel.Objective> objectives = List.of(
+            GuideInWorldStepEditorModel.Objective.item("HAS", "ROGUE_SWORD", 1, ""),
+            GuideInWorldStepEditorModel.Objective.item("BUY", "ENCHANTED_COPPER", 5, ""),
+            GuideInWorldStepEditorModel.Objective.text("MESSAGE", "Dealer is ready")
+        );
+
+        JsonObject updated = GuideInWorldStepEditorModel.buildStep(
+            original, "Prepare items", objectives, List.of());
+
+        assert updated.getAsJsonObject("items").get("ROGUE_SWORD").getAsInt() == 1;
+        assert updated.getAsJsonArray("prerequisites").size() == 2;
+        JsonObject buy = updated.getAsJsonArray("prerequisites").get(0).getAsJsonObject();
+        JsonObject message = updated.getAsJsonArray("prerequisites").get(1).getAsJsonObject();
+        assert buy.get("type").getAsString().equals("buy");
+        assert buy.getAsJsonObject("items").get("ENCHANTED_COPPER").getAsInt() == 5;
+        assert message.get("type").getAsString().equals("message");
+        assert message.get("criteria").getAsString().equals("Dealer is ready");
+    }
+
+    private static void smallInWorldEditorEditsObjectivesAndKeepsBuyItemsTogether() {
+        List<GuideInWorldStepEditorModel.Objective> objectives = new java.util.ArrayList<>();
+        GuideInWorldStepEditorModel.addOrReplaceObjective(objectives, null,
+        GuideInWorldStepEditorModel.Objective.item("BUY", "ENCHANTED_COPPER", 5, ""));
+        GuideInWorldStepEditorModel.addOrReplaceObjective(objectives, null,
+        GuideInWorldStepEditorModel.Objective.item("BUY", "ROGUE_SWORD", 1, ""));
+        GuideInWorldStepEditorModel.addOrReplaceObjective(objectives, 0,
+        GuideInWorldStepEditorModel.Objective.item("BUY", "ENCHANTED_COPPER", 8, ""));
+
+        assert objectives.size() == 2;
+        assert objectives.get(0).quantity() == 8;
+        boolean rejectedMixedType = false;
+        try {
+        GuideInWorldStepEditorModel.addOrReplaceObjective(objectives, null,
+            GuideInWorldStepEditorModel.Objective.text("MESSAGE", "Bought everything"));
+        } catch (IllegalArgumentException expected) {
+        rejectedMixedType = true;
+        }
+        assert rejectedMixedType;
+        assert objectives.size() == 2;
+
+        JsonObject step = GuideInWorldStepEditorModel.buildStep(
+        GuideStepType.BUY.createStep(), "Buy items", List.copyOf(objectives), List.of());
+        assert step.getAsJsonObject("items").get("ENCHANTED_COPPER").getAsInt() == 8;
+        assert step.getAsJsonObject("items").get("ROGUE_SWORD").getAsInt() == 1;
+        assert !step.has("prerequisites");
+
+        List<GuideInWorldStepEditorModel.Objective> loaded =
+        GuideInWorldStepEditorModel.fromStep(step);
+        assert loaded.size() == 2;
+        assert loaded.stream().allMatch(objective -> objective.type().equals("BUY"));
+    }
+
+    private static void smallInWorldEditorSaveUsesEditedTitle() {
+        JsonObject original = JsonParser.parseString(
+            "{\"instruction\":\"Old title\",\"type\":\"has\",\"items\":{\"ROGUE_SWORD\":1}}")
+            .getAsJsonObject();
+        JsonObject updated = GuideInWorldStepEditorModel.buildStep(
+            original, "Edited title",
+            List.of(GuideInWorldStepEditorModel.Objective.item("HAS", "ROGUE_SWORD", 1, "")));
+
+        assert updated.get("instruction").getAsString().equals("Edited title");
+    }
+
+    private static void smallInWorldEditorPreselectsChosenStepType() {
+        assert GuideInWorldStepEditorModel.editorType("store").equals("STORE");
+        assert GuideInWorldStepEditorModel.editorType("retrieve").equals("RETRIEVE");
+        assert GuideInWorldStepEditorModel.editorType("guiItem").equals("GUI ITEM");
+        assert GuideInWorldStepEditorModel.editorType("clickSlot").equals("GUI ITEM");
+        assert GuideInWorldStepEditorModel.editorType("supercraft").equals("SUPERCRAFT");
+        assert GuideInWorldStepEditorModel.editorType("area").equals("AREA");
+        assert GuideInWorldStepEditorModel.editorType("subArea").equals("SUB-AREA");
+    }
+
+    private static void smallInWorldEditorAreaSubAreaAndWarpObjectives() {
+        JsonObject area = GuideInWorldStepEditorModel.buildStep(
+            GuideStepType.MESSAGE.createStep(), "Travel to Hub",
+            List.of(GuideInWorldStepEditorModel.Objective.area("Hub", "Hub")));
+        assert area.get("type").getAsString().equals("area");
+        assert area.get("area").getAsString().equals("Hub");
+        assert area.get("navTo").getAsString().equals("Hub");
+
+        JsonObject subArea = GuideInWorldStepEditorModel.buildStep(
+            GuideStepType.MESSAGE.createStep(), "Enter Village",
+            List.of(GuideInWorldStepEditorModel.Objective.subArea("Village")));
+        assert subArea.get("type").getAsString().equals("subArea");
+        assert subArea.get("subArea").getAsString().equals("Village");
+
+        JsonObject warp = GuideInWorldStepEditorModel.buildStep(
+            GuideStepType.MESSAGE.createStep(), "Warp to Hub",
+            List.of(GuideInWorldStepEditorModel.Objective.warp("/warp hub", "Warping...")));
+        assert warp.get("type").getAsString().equals("message");
+        assert warp.get("command").getAsString().equals("/warp hub");
+        assert warp.get("criteria").getAsString().equals("Warping...");
+
+        JsonObject carriedWarp = JsonParser.parseString(
+            "{\"type\":\"message\",\"instruction\":\"/warp hub\",\"criteria\":\"Warping...\",\"command\":\"/warp hub\"}")
+            .getAsJsonObject();
+        GuideInWorldStepEditorModel.Objective reopened =
+            GuideInWorldStepEditorModel.fromStep(carriedWarp).get(0);
+        assert reopened.type().equals("WARP");
+        assert reopened.navTo().equals("/warp hub");
+        assert reopened.text().equals("Warping...");
+    }
+
+    private static void smallInWorldEditorCapturedTargetAndLocation() {
+        JsonObject original = JsonParser.parseString(
+            "{\"instruction\":\"Old\",\"type\":\"message\",\"criteria\":\"Old criteria\"}")
+            .getAsJsonObject();
+
+        JsonObject target = GuideInWorldStepEditorModel.buildStep(original, "Target NPC",
+            List.of(GuideInWorldStepEditorModel.Objective.target(
+                "Villager", "12 64 -30")));
+        assert target.get("type").getAsString().equals("message");
+        assert !target.has("prerequisites");
+        JsonObject predicate = target.getAsJsonArray("outlineEntities").get(0).getAsJsonObject();
+        assert predicate.get("type").getAsString().equals("Villager");
+        assert predicate.get("line").getAsString().equals("NEAREST");
+        assert predicate.getAsJsonArray("position").get(0).getAsDouble() == 12.0;
+        assert predicate.getAsJsonArray("position").get(1).getAsDouble() == 64.0;
+        assert predicate.getAsJsonArray("position").get(2).getAsDouble() == -30.0;
+        assert !target.has("waypoint");
+
+        JsonObject targetWithPrerequisites = GuideInWorldStepEditorModel.buildStep(original,
+            "Talk to NPC",
+            List.of(
+                GuideInWorldStepEditorModel.Objective.text("MESSAGE", "NPC dialogue"),
+                GuideInWorldStepEditorModel.Objective.target("minecraft:villager", "")));
+        JsonObject targetPrerequisite =
+            targetWithPrerequisites.getAsJsonArray("prerequisites").get(0).getAsJsonObject();
+        assert targetPrerequisite.get("type").getAsString().equals("message");
+        assert targetPrerequisite.has("outlineEntities");
+
+        JsonObject location = GuideInWorldStepEditorModel.buildStep(original, "Captured location",
+            List.of(GuideInWorldStepEditorModel.Objective.location("100 70 -200")));
+        JsonObject locationWaypoint = location.getAsJsonObject("waypoint");
+        assert locationWaypoint.get("type").getAsString().equals("list");
+        assert locationWaypoint.get("beam").getAsBoolean();
+        assert locationWaypoint.get("index").getAsInt() == 0;
+        JsonObject locationEntry = locationWaypoint.getAsJsonArray("list").get(0).getAsJsonObject();
+        assert locationEntry.get("text").getAsString().equals("Captured location");
+        assert locationEntry.get("radius").getAsInt() == 4;
+        assert locationEntry.getAsJsonArray("position").get(0).getAsDouble() == 100.0;
+        assert locationEntry.getAsJsonArray("position").get(1).getAsDouble() == 70.0;
+        assert locationEntry.getAsJsonArray("position").get(2).getAsDouble() == -200.0;
+
+        JsonObject capturedMessage = JsonParser.parseString(
+            "{\"type\":\"message\",\"instruction\":\"Captured location\",\"criteria\":\"NPC dialogue\"}")
+            .getAsJsonObject();
+        GuideInWorldStepEditorModel.applyLocationCapture(capturedMessage, "100 70 -200");
+        GuideDraft guide = GuideDraft.create("Captured location");
+        guide.addStep(capturedMessage, 0);
+        assert io.github.lilfroggy.bingohelper.guide.GuideValidator
+            .validateGuide(guide.root().toString()).isEmpty();
+    }
+
+    private static void smallInWorldEditorAddsIndependentMobHighlights() {
+        JsonObject original = JsonParser.parseString(
+            "{\"type\":\"has\",\"instruction\":\"Collect an item\",\"items\":{\"ROGUE_SWORD\":1},"
+            + "\"outlineEntities\":["
+            + "{\"line\":\"NONE\",\"type\":\"Zombie\"},"
+            + "{\"line\":\"NEAREST\",\"type\":\"Villager\",\"position\":[12,64,-30]}]}")
+            .getAsJsonObject();
+
+        List<GuideInWorldStepEditorModel.Objective> reopened =
+            GuideInWorldStepEditorModel.fromStep(original);
+        assert reopened.get(0).type().equals("HAS");
+        assert GuideInWorldStepEditorModel.mobHighlightType(original).equals("Zombie");
+
+        JsonObject updated = GuideInWorldStepEditorModel.buildStep(original, "Collect an item",
+            reopened, List.of(), "Skeleton");
+        assert updated.get("type").getAsString().equals("has");
+        assert updated.getAsJsonObject("items").get("ROGUE_SWORD").getAsInt() == 1;
+        JsonArray outlines = updated.getAsJsonArray("outlineEntities");
+        assert outlines.size() == 2;
+        assert outlines.get(0).getAsJsonObject().get("type").getAsString().equals("Skeleton");
+        assert outlines.get(0).getAsJsonObject().get("line").getAsString().equals("NONE");
+        assert outlines.get(1).equals(original.getAsJsonArray("outlineEntities").get(1));
+
+        JsonObject cleared = GuideInWorldStepEditorModel.buildStep(original, "Collect an item",
+            reopened, List.of(), "");
+        assert cleared.getAsJsonArray("outlineEntities").size() == 1;
+        assert cleared.getAsJsonArray("outlineEntities").get(0)
+            .equals(original.getAsJsonArray("outlineEntities").get(1));
+    }
+
+    private static void guideDraftRepairsMalformedCapturedPrerequisites() {
+        GuideDraft draft = GuideDraft.parse(
+            "{\"name\":\"Repair\",\"version\":1,\"data\":{\"stepIndex\":0,\"steps\":["
+            + "{\"type\":\"message\",\"instruction\":\"Talk\",\"criteria\":\"Dialogue\","
+            + "\"prerequisites\":["
+            + "{\"instruction\":\"Target\",\"outlineEntities\":[{\"line\":\"NEAREST\",\"type\":\"player\"}]},"
+            + "{\"type\":\"message\",\"instruction\":\"Valid\",\"criteria\":\"Welcome\"}"
+            + "]}"
+            + "]}}");
+
+        JsonObject step = draft.step(0);
+        JsonArray prerequisites = step.getAsJsonArray("prerequisites");
+        assert prerequisites.size() == 1;
+        assert prerequisites.get(0).getAsJsonObject().get("type").getAsString().equals("message");
     }
 }

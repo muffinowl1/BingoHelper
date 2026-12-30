@@ -1,5 +1,10 @@
 {
   "key.bingohelper.editor_capture": "Guide Editor Capture",
+  "key.bingohelper.world_record_toggle": "Start/Stop World Recording",
+  "key.bingohelper.world_capture_step": "Capture World Step",
+  "key.bingohelper.live_edit_current": "Edit Current Guide Step",
+  "key.bingohelper.live_insert_after": "Insert Step After Current",
+  "key.bingohelper.open_big_editor": "Open Big Guide Editor",
   "key.bingohelper.bingo_guide_action": "Bingo Guide Action",
   "key.category.bingohelper.main": "BingoHelper"
 }

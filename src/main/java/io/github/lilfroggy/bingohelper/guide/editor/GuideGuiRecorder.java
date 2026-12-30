@@ -23,18 +23,23 @@ public final class GuideGuiRecorder {
     }
 
     private static void capture() {
+        GuideGuiCapture capture = snapshot();
+        if (editor != null) editor.receiveGuiCapture(capture);
+    }
+
+    public static GuideGuiCapture snapshot() {
         Screen current = Client.MINECRAFT.gui.screen();
-        if (!(current instanceof AbstractContainerScreen<?> containerScreen)) {
-            if (editor != null) editor.receiveGuiCapture(new GuideGuiCapture("", null, "", "", List.of(), false));
-            return;
+        if (current == null) {
+            return new GuideGuiCapture("", null, "", "", List.of(), false);
         }
+        String title = current.getTitle().getString();
 
-        String title = containerScreen.getTitle().getString();
-
+        if (!(current instanceof AbstractContainerScreen<?> containerScreen)) {
+            return new GuideGuiCapture(title, null, "", "", List.of(), false);
+        }
         Slot slot = ((AbstractContainerScreenAccessor) containerScreen).getHoveredSlot();
         if (slot == null) {
-            editor.receiveGuiCapture(new GuideGuiCapture(title, null, "", "", List.of(), false));
-            return;
+            return new GuideGuiCapture(title, null, "", "", List.of(), false);
         }
 
         ItemStack stack = slot.getItem();
@@ -49,13 +54,13 @@ public final class GuideGuiRecorder {
                 });
             }
         }
-        editor.receiveGuiCapture(new GuideGuiCapture(
+        return new GuideGuiCapture(
             title,
             slot.getContainerSlot(),
             ItemUtils.getId(stack),
             itemName,
             List.copyOf(lore),
             slot.container instanceof Inventory
-        ));
+        );
     }
 }

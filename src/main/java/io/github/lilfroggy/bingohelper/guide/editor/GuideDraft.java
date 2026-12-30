@@ -49,7 +49,26 @@ public final class GuideDraft {
         for (var step : data.getAsJsonArray("steps")) {
             if (!step.isJsonObject()) throw new IllegalArgumentException("A guide step must be an object.");
         }
+        repairMalformedCapturedPrerequisites(data.getAsJsonArray("steps"));
         return new GuideDraft(root);
+    }
+
+    private static void repairMalformedCapturedPrerequisites(JsonArray steps) {
+        for (var stepElement : steps) {
+            if (!stepElement.isJsonObject()) continue;
+            JsonObject step = stepElement.getAsJsonObject();
+            if (!step.has("prerequisites") || !step.get("prerequisites").isJsonArray()) continue;
+            JsonArray prerequisites = step.getAsJsonArray("prerequisites");
+            JsonArray repaired = new JsonArray();
+            for (var prerequisiteElement : prerequisites) {
+                if (!prerequisiteElement.isJsonObject()) continue;
+                JsonObject sanitized =
+                    GuideInWorldStepEditorModel.sanitizePrerequisite(prerequisiteElement.getAsJsonObject());
+                if (sanitized != null) repaired.add(sanitized);
+            }
+            if (repaired.isEmpty()) step.remove("prerequisites");
+            else step.add("prerequisites", repaired);
+        }
     }
 
     public JsonObject root() {

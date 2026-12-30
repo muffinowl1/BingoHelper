@@ -108,6 +108,14 @@ public class Config extends Vigilant {
 
     @Property(
         type = PropertyType.SWITCH,
+        name = "Guide World Capture",
+        description = "Collect bounded recent game events for the contextual guide recorder",
+        category = "Guide"
+    )
+    public static boolean guideWorldCapture = false;
+
+    @Property(
+        type = PropertyType.SWITCH,
         name = "Dwarven Events",
         description = "Displays information about active dwarven events",
         category = "Other"
@@ -191,6 +199,24 @@ public class Config extends Vigilant {
     )
     public static void updateHypixelRank() {
         HypixelModAPI.getInstance().sendPacket(new ServerboundPlayerInfoPacket());
+    }
+
+    @Property(
+        type = PropertyType.BUTTON,
+        name = "Export Diagnostics",
+        description = "Copies a support report to the clipboard and saves it under config/bingohelper/diagnostics",
+        category = "Dev",
+        placeholder = "Export"
+    )
+    public static void exportDiagnostics() {
+        io.github.lilfroggy.bingohelper.util.DiagnosticExporter.Result result =
+            io.github.lilfroggy.bingohelper.util.DiagnosticExporter.export();
+        if (result.file() == null) {
+            io.github.lilfroggy.bingohelper.util.ChatLib.chat("§cCould not export BingoHelper diagnostics.");
+        } else {
+            io.github.lilfroggy.bingohelper.util.ChatLib.chat(
+                "§aDiagnostics copied to clipboard and saved at: §b" + result.file());
+        }
     }
 
     @Property(

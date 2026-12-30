@@ -193,10 +193,17 @@ final class GuideValidationScreen extends WindowScreen {
             }
             int itemCount = itemCount(step.get("items"));
             if (itemCount > 0) {
-                long itemLines = instruction.lines().filter(line -> line.contains("%n%")).count();
-                if (itemLines != itemCount) {
-                    warnings.add(number + "item count and %n% text lines differ (" + itemCount +
-                        " items, " + itemLines + " lines).");
+                boolean instructionOverride = false;
+                if (parent instanceof GuideEditorScreen editor && editor.project() != null) {
+                    instructionOverride = GuideProjectStore.stepMetadata(editor.project(), draft.stepId(i))
+                        .get("instructionOverride").getAsBoolean();
+                }
+                if (!instructionOverride) {
+                    int placeholders = GuideInstructionFormatter.countItemPlaceholders(instruction);
+                    if (placeholders != itemCount) {
+                        warnings.add(number + "item count and %n% placeholders differ (" + itemCount +
+                            " items, " + placeholders + " placeholders).");
+                    }
                 }
             }
             if (step.has("navTo") && step.get("navTo").isJsonPrimitive()) {
@@ -379,6 +386,11 @@ final class GuideValidationScreen extends WindowScreen {
         ui.text(null, 14, 12, width - 28, "VALIDATE & EXPORT", GuideEditorUi.TEXT);
         ui.text(null, 14, 32, width - 28,
             "Blocking errors must be resolved; warnings are advisory.", GuideEditorUi.MUTED);
+        ui.text(null, 14, 48, width - 28,
+            "Click an ERROR row to copy it.", GuideEditorUi.MUTED);
+        if (width >= 320) {
+            ui.button(null, width - 132, 8, 120, 24, "Diagnostics", this::copyDiagnostics);
+        }
         boolean compact = width < 400;
         int bottom = height - (compact ? 74 : 42);
         listScroll = ui.scroll(null, 12, 58, width - 24,
@@ -398,8 +410,13 @@ final class GuideValidationScreen extends WindowScreen {
         }
         int rowY = 8;
         for (int i = 0; i < rows.size(); i++) {
+            String rowText = rows.get(i);
             for (String line : wrap(rows.get(i), Math.max(16, (width - 72) / 7))) {
-                ui.text(listContent, 8, rowY, width - 58, line, colors.get(i));
+                UIText lineText = ui.text(listContent, 8, rowY, width - 58, line, colors.get(i));
+                if (rowText.startsWith("ERROR  ·  ")) {
+                    lineText.onMouseClickConsumer(event ->
+                        copyValidationText(rowText, "Error copied to clipboard."));
+                }
                 rowY += 20;
             }
             rowY += 4;
@@ -409,6 +426,11 @@ final class GuideValidationScreen extends WindowScreen {
         if (compact) {
             ui.button(null, 12, bottom - 32, Math.min(132, width - 24), 26,
                 "Export valid guide", this::export);
+            if (width < 320) {
+                int diagnosticsWidth = Math.min(132, width - 24);
+                ui.button(null, width - diagnosticsWidth - 12, bottom - 32,
+                    diagnosticsWidth, 26, "Diagnostics", this::copyDiagnostics);
+            }
             if (!unknownItemIds.isEmpty()) {
                 ui.button(null, 12, bottom, Math.min(144, width - 108), 26,
                     "Confirm unknown IDs", this::confirmUnknownItems);
@@ -438,6 +460,26 @@ final class GuideValidationScreen extends WindowScreen {
         }
         editor.projectChanged();
         Client.MINECRAFT.setScreenAndShow(new GuideValidationScreen(parent, draft));
+    }
+
+    private void copyValidationText(String rowText, String successMessage) {
+        String text = rowText.startsWith("ERROR  ·  ")
+            ? rowText.substring("ERROR  ·  ".length())
+            : rowText;
+        ClipboardUtils.setClipboard(text);
+        status = successMessage;
+        updateStatus();
+    }
+
+    private void copyDiagnostics() {
+        io.github.lilfroggy.bingohelper.util.DiagnosticExporter.Result result =
+            io.github.lilfroggy.bingohelper.util.DiagnosticExporter.export();
+        if (result.file() == null) {
+            status = "Could not export BingoHelper diagnostics.";
+        } else {
+            status = "Diagnostics copied and saved: " + result.file();
+        }
+        updateStatus();
     }
 
     private void export() {

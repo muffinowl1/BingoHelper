@@ -92,6 +92,16 @@ final class GuideEditorUi {
         return block;
     }
 
+    UIBlock box(UIComponent parent, int x, int y, int width, int height, String label,
+                Color color, Runnable action) {
+        UIBlock block = panel(parent, x, y, width, height, color);
+        UIText labelText = text(block, 8, 0, width - 16, label, TEXT);
+        labelText.setX(new CenterConstraint());
+        labelText.setY(new CenterConstraint());
+        registerButton(block, color, action);
+        return block;
+    }
+
     int buttonWidth(String label, int minimumWidth) {
         return Math.max(minimumWidth, textWidth(label) + 16);
     }
@@ -165,6 +175,8 @@ final class GuideEditorUi {
         UITextInput input = new UITextInput(placeholder, true, TEXT, ACCENT, false, MUTED,
             Color.WHITE, ACCENT);
         input.setText(value);
+        input.setTextScale(new PixelConstraint(1));
+        input.setTextScale(new PixelConstraint(1));
         input.setX(new PixelConstraint(6));
         // Elementa draws single-line input text at the top of the component box, so the box is
         // exactly one text line tall and centered in the background to center the text itself.
@@ -184,6 +196,8 @@ final class GuideEditorUi {
         UIMultilineTextInput input = new UIMultilineTextInput(placeholder, true, TEXT, ACCENT, false, MUTED,
             Color.WHITE, ACCENT);
         input.setText(value);
+        input.setTextScale(new PixelConstraint(1));
+        input.setTextScale(new PixelConstraint(1));
         input.setX(new PixelConstraint(6));
         input.setY(new PixelConstraint(4));
         input.setWidth(new PixelConstraint(Math.max(20, width - 12)));
